@@ -17,7 +17,8 @@ class ReactorStorageRow extends StatelessWidget {
     final pct = volume.usedPercent;
     final capacityText =
         '${TelemetryFormatters.formatBytesIec(volume.usedBytes)} / '
-        '${TelemetryFormatters.formatBytesIec(volume.totalBytes)} '
+        '${TelemetryFormatters.formatBytesIec(volume.totalBytes)} • '
+        'Avail ${TelemetryFormatters.formatBytesIec(volume.availableBytes)} '
         '(${TelemetryFormatters.formatPercent(pct)})';
 
     return Semantics(

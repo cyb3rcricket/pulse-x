@@ -106,9 +106,7 @@ abstract interface class WindowAdapter {
 /// channel is absent (e.g. unit tests or non-Linux runners).
 class MethodChannelWindowAdapter implements WindowAdapter {
   MethodChannelWindowAdapter({MethodChannel? channel})
-    : _channel = channel ?? const MethodChannel('pulse_x/window') {
-    _channel.setMethodCallHandler(_handleIncomingCall);
-  }
+    : _channel = channel ?? const MethodChannel('pulse_x/window');
 
   final MethodChannel _channel;
   WindowCapabilities? _cachedCapabilities;
@@ -117,6 +115,9 @@ class MethodChannelWindowAdapter implements WindowAdapter {
   @override
   void setOnMinimizedChanged(void Function(bool minimized)? callback) {
     _onMinimizedChanged = callback;
+    _channel.setMethodCallHandler(
+      callback != null ? _handleIncomingCall : null,
+    );
   }
 
   Future<void> _handleIncomingCall(MethodCall call) async {

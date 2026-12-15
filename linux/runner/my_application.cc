@@ -2,6 +2,12 @@
 
 #include <cstring>
 #include <flutter_linux/flutter_linux.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
+#ifdef GDK_WINDOWING_X11
+#include <gdk/gdkx.h>
+#endif
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -14,9 +20,63 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
-static bool is_wayland_session() {
+static constexpr int64_t kMinWindowDim = 160;
+static constexpr int64_t kMaxWindowDim = 16384;
+static constexpr int64_t kMinWindowCoord = -32768;
+static constexpr int64_t kMaxWindowCoord = 32768;
+
+// Detect the active GDK display backend rather than assuming absent
+// XDG_SESSION_TYPE means X11. Only confirmed X11 sessions advertise
+// absolute positioning and always-on-top.
+static bool is_confirmed_x11_backend() {
+  GdkDisplay* display = gdk_display_get_default();
+#ifdef GDK_WINDOWING_WAYLAND
+  if (display != nullptr && GDK_IS_WAYLAND_DISPLAY(display)) {
+    return false;
+  }
+#endif
+#ifdef GDK_WINDOWING_X11
+  if (display != nullptr && GDK_IS_X11_DISPLAY(display)) {
+    return true;
+  }
+#endif
+  return false;
+}
+
+static const char* detect_session_type() {
+  GdkDisplay* display = gdk_display_get_default();
+#ifdef GDK_WINDOWING_WAYLAND
+  if (display != nullptr && GDK_IS_WAYLAND_DISPLAY(display)) {
+    return "wayland";
+  }
+#endif
+#ifdef GDK_WINDOWING_X11
+  if (display != nullptr && GDK_IS_X11_DISPLAY(display)) {
+    return "x11";
+  }
+#endif
   const char* session = g_getenv("XDG_SESSION_TYPE");
-  return session != nullptr && g_ascii_strcasecmp(session, "wayland") == 0;
+  if (session != nullptr && session[0] != '\0') {
+    return session;
+  }
+  return "unknown";
+}
+
+static bool extract_bounded_int(FlValue* map,
+                                const char* key,
+                                int64_t min_val,
+                                int64_t max_val,
+                                gint* out) {
+  FlValue* val = fl_value_lookup_string(map, key);
+  if (val == nullptr || fl_value_get_type(val) != FL_VALUE_TYPE_INT) {
+    return false;
+  }
+  const int64_t raw = fl_value_get_int(val);
+  if (raw < min_val || raw > max_val) {
+    return false;
+  }
+  *out = static_cast<gint>(raw);
+  return true;
 }
 
 static GdkWindowEdge parse_resize_edge(const char* edge_name) {
@@ -58,19 +118,16 @@ static void window_method_call_cb(FlMethodChannel* channel,
   g_autoptr(FlMethodResponse) response = nullptr;
 
   if (std::strcmp(method, "getCapabilities") == 0) {
-    const bool wayland = is_wayland_session();
-    const char* session = g_getenv("XDG_SESSION_TYPE");
+    const bool x11 = is_confirmed_x11_backend();
+    const char* session = detect_session_type();
     g_autoptr(FlValue) result = fl_value_new_map();
-    fl_value_set_string_take(
-        result, "sessionType",
-        fl_value_new_string(session != nullptr ? session : "unknown"));
+    fl_value_set_string_take(result, "sessionType",
+                             fl_value_new_string(session));
     fl_value_set_string_take(result, "canResize", fl_value_new_bool(TRUE));
     fl_value_set_string_take(result, "canCustomChrome",
                              fl_value_new_bool(TRUE));
-    fl_value_set_string_take(result, "canPosition",
-                             fl_value_new_bool(!wayland));
-    fl_value_set_string_take(result, "canAlwaysOnTop",
-                             fl_value_new_bool(!wayland));
+    fl_value_set_string_take(result, "canPosition", fl_value_new_bool(x11));
+    fl_value_set_string_take(result, "canAlwaysOnTop", fl_value_new_bool(x11));
     fl_value_set_string_take(result, "canTransparency",
                              fl_value_new_bool(FALSE));
     fl_value_set_string_take(result, "canSystemTray",
@@ -112,34 +169,58 @@ static void window_method_call_cb(FlMethodChannel* channel,
     gtk_window_close(window);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (std::strcmp(method, "setSize") == 0) {
-    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
-      FlValue* w_val = fl_value_lookup_string(args, "width");
-      FlValue* h_val = fl_value_lookup_string(args, "height");
-      FlValue* mw_val = fl_value_lookup_string(args, "minWidth");
-      FlValue* mh_val = fl_value_lookup_string(args, "minHeight");
-
-      if (mw_val != nullptr && mh_val != nullptr &&
-          fl_value_get_type(mw_val) == FL_VALUE_TYPE_INT &&
-          fl_value_get_type(mh_val) == FL_VALUE_TYPE_INT) {
-        GdkGeometry hints;
-        hints.min_width = static_cast<gint>(fl_value_get_int(mw_val));
-        hints.min_height = static_cast<gint>(fl_value_get_int(mh_val));
-        gtk_window_set_geometry_hints(window, nullptr, &hints,
-                                      GDK_HINT_MIN_SIZE);
-      }
-
-      if (w_val != nullptr && h_val != nullptr &&
-          fl_value_get_type(w_val) == FL_VALUE_TYPE_INT &&
-          fl_value_get_type(h_val) == FL_VALUE_TYPE_INT) {
-        if (gtk_window_is_maximized(window)) {
-          gtk_window_unmaximize(window);
+    if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) {
+      response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+          "INVALID_ARGS", "setSize requires a map argument", nullptr));
+    } else {
+      gint width = 0;
+      gint height = 0;
+      const bool valid_wh =
+          extract_bounded_int(args, "width", kMinWindowDim, kMaxWindowDim,
+                              &width) &&
+          extract_bounded_int(args, "height", kMinWindowDim, kMaxWindowDim,
+                              &height);
+      if (!valid_wh) {
+        response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+            "INVALID_ARGS",
+            "setSize requires integer width and height within valid bounds",
+            nullptr));
+      } else {
+        FlValue* mw_val = fl_value_lookup_string(args, "minWidth");
+        FlValue* mh_val = fl_value_lookup_string(args, "minHeight");
+        bool valid_min = true;
+        gint min_w = 0;
+        gint min_h = 0;
+        const bool has_min = (mw_val != nullptr || mh_val != nullptr);
+        if (has_min) {
+          valid_min =
+              extract_bounded_int(args, "minWidth", kMinWindowDim, width,
+                                  &min_w) &&
+              extract_bounded_int(args, "minHeight", kMinWindowDim, height,
+                                  &min_h);
         }
-        const gint width = static_cast<gint>(fl_value_get_int(w_val));
-        const gint height = static_cast<gint>(fl_value_get_int(h_val));
-        gtk_window_resize(window, width, height);
+        if (!valid_min) {
+          response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+              "INVALID_ARGS",
+              "setSize minWidth/minHeight must be valid integers <= size",
+              nullptr));
+        } else {
+          if (has_min) {
+            GdkGeometry hints;
+            hints.min_width = min_w;
+            hints.min_height = min_h;
+            gtk_window_set_geometry_hints(window, nullptr, &hints,
+                                          GDK_HINT_MIN_SIZE);
+          }
+          if (gtk_window_is_maximized(window)) {
+            gtk_window_unmaximize(window);
+          }
+          gtk_window_resize(window, width, height);
+          response =
+              FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+        }
       }
     }
-    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (std::strcmp(method, "getSize") == 0) {
     gint width = 0;
     gint height = 0;
@@ -171,42 +252,50 @@ static void window_method_call_cb(FlMethodChannel* channel,
                                  root_x, root_y, gtk_get_current_event_time());
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (std::strcmp(method, "setAlwaysOnTop") == 0) {
-    if (is_wayland_session()) {
+    if (!is_confirmed_x11_backend()) {
       g_autoptr(FlValue) result = fl_value_new_bool(FALSE);
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+    } else if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) {
+      response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+          "INVALID_ARGS", "setAlwaysOnTop requires a map argument", nullptr));
     } else {
-      gboolean enabled = FALSE;
-      if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
-        FlValue* v = fl_value_lookup_string(args, "enabled");
-        if (v != nullptr && fl_value_get_type(v) == FL_VALUE_TYPE_BOOL) {
-          enabled = fl_value_get_bool(v);
-        }
+      FlValue* v = fl_value_lookup_string(args, "enabled");
+      if (v == nullptr || fl_value_get_type(v) != FL_VALUE_TYPE_BOOL) {
+        response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+            "INVALID_ARGS", "setAlwaysOnTop requires boolean enabled",
+            nullptr));
+      } else {
+        gtk_window_set_keep_above(window, fl_value_get_bool(v));
+        g_autoptr(FlValue) result = fl_value_new_bool(TRUE);
+        response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
       }
-      gtk_window_set_keep_above(window, enabled);
-      g_autoptr(FlValue) result = fl_value_new_bool(TRUE);
-      response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
     }
   } else if (std::strcmp(method, "setPosition") == 0) {
-    if (is_wayland_session()) {
+    if (!is_confirmed_x11_backend()) {
       g_autoptr(FlValue) result = fl_value_new_bool(FALSE);
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
-    } else if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
-      FlValue* x_val = fl_value_lookup_string(args, "x");
-      FlValue* y_val = fl_value_lookup_string(args, "y");
-      if (x_val != nullptr && y_val != nullptr &&
-          fl_value_get_type(x_val) == FL_VALUE_TYPE_INT &&
-          fl_value_get_type(y_val) == FL_VALUE_TYPE_INT) {
-        gtk_window_move(window, static_cast<gint>(fl_value_get_int(x_val)),
-                        static_cast<gint>(fl_value_get_int(y_val)));
-      }
-      g_autoptr(FlValue) result = fl_value_new_bool(TRUE);
-      response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+    } else if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) {
+      response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+          "INVALID_ARGS", "setPosition requires a map argument", nullptr));
     } else {
-      g_autoptr(FlValue) result = fl_value_new_bool(FALSE);
-      response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+      gint x = 0;
+      gint y = 0;
+      if (!extract_bounded_int(args, "x", kMinWindowCoord, kMaxWindowCoord,
+                               &x) ||
+          !extract_bounded_int(args, "y", kMinWindowCoord, kMaxWindowCoord,
+                               &y)) {
+        response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+            "INVALID_ARGS",
+            "setPosition requires integer x and y within valid bounds",
+            nullptr));
+      } else {
+        gtk_window_move(window, x, y);
+        g_autoptr(FlValue) result = fl_value_new_bool(TRUE);
+        response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+      }
     }
   } else if (std::strcmp(method, "getPosition") == 0) {
-    if (is_wayland_session()) {
+    if (!is_confirmed_x11_backend()) {
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
     } else {
       gint x = 0;

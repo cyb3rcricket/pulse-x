@@ -1,6 +1,6 @@
 # Performance budgets and measurement
 
-Last updated: 2026-12-12 (`v1.0.0-beta.1`, Milestone 7 post-packaging verification)
+Last updated: 2026-12-14 (`v1.0.0-beta.1`, Milestone 7 post-remediation verification)
 
 Pulse X monitors resources; it should not become a substantial workload itself. All measurements below were collected against the actual **Linux release executable** (`build/linux/x64/release/bundle/pulse_x`) — never Flutter debug mode.
 
@@ -18,7 +18,7 @@ Pulse X monitors resources; it should not become a substantial workload itself. 
   - **`PSS`**: Proportional Set Size (divides shared mappings across sharing processes).
   - **`Private`**: `Private_Clean + Private_Dirty` (memory uniquely attributed to `pulse_x`).
 - **Config isolation:** Benchmarks use `PULSE_X_CONFIG_DIR` pointing to a temporary directory so user settings (`~/.config/pulse_x/settings.json`) and `~/.config/autostart` are never modified while preserving real `$XDG_CONFIG_HOME` for user-level systemd service detection.
-- **Startup time:** Elapsed wall time from process spawn until Flutter engine + first frame threads are active (`threads >= 4` and `RSS > 25 MiB`).
+- **Startup time (process-ready proxy):** Elapsed wall time from process spawn until Flutter engine worker threads are active (`threads >= 4` and `RSS > 25 MiB`). This is a process-readiness proxy and does **not** directly instrument a rendered first frame callback.
 - **GPU delta:** Difference between average `/sys/class/drm/card1/device/gpu_busy_percent` during measurement and a 3-sample pre-launch baseline (indicative only; shared with the GNOME Wayland desktop compositor).
 
 ## Pre-optimization baseline vs. post-optimization results
@@ -37,6 +37,10 @@ Each scenario ran after a 5-second warm-up for a 20-second measurement window un
 | **Full relaxed intervals** (`3s / 5s / 30s / 30s`) | **Post-M6** | **`0.053s`** | **`2.99% / 12.71%`** | **`2.99% / 12.71%`** | **`0.249%`** | **`203.0 (204.4) MiB`** | **`113.3 MiB`** | **`98.5 MiB`** | **`41`** | **`24→22 (24)`** | **`0`** |
 | **Packaged `.tar.gz` Full Live** (`1s / 2s / 10s / 10s`, 15s, space path) | **M7 (`1.0.0-beta.1`)** | **`0.053s`** | **`5.65% / 10.56%`** | **`5.98% / 10.56%`** | **`0.498%`** | **`205.1 (205.1) MiB`** | **`117.2 MiB`** | **`100.5 MiB`** | **`44`** | **`24→24 (27)`** | **`0`** |
 | **Packaged `.tar.gz` Full Economy** (`3s / 5s / 30s / 30s`, 15s, space path) | **M7 (`1.0.0-beta.1`)** | **`0.054s`** | **`4.68% / 29.27%`** | **`4.68% / 29.27%`** | **`0.390%`** | **`207.3 (208.6) MiB`** | **`119.3 MiB`** | **`102.7 MiB`** | **`43`** | **`24→23 (25)`** | **`0`** |
+| **Post-remediation Full Live** (`1s / 2s / 10s`, services off, 12s after 4s warm-up) | **M7 remediation (2026-12-14)** | — | **`8.17%`** | **`8.25%`** (`0.08%` child) | **`0.687%`** | **`205.8 MiB`** | **`111.8 MiB`** | **`101.1 MiB`** | **`41`** | **`22`** | **`0`** |
+| **Post-remediation Full Economy** (`3s / 5s / 30s`, services off, 12s after 4s warm-up) | **M7 remediation (2026-12-14)** | — | **`3.17%`** | **`3.17%`** (`0.00%` child) | **`0.264%`** | **`204.9 MiB`** | **`110.8 MiB`** | **`100.1 MiB`** | **`43`** | **`22`** | **`0`** |
+
+*Note: 12–20s benchmark windows are directional spot measurements and do not span the 60s Hermes descriptor refresh cycle (which is captured in the 5-minute soak below).*
 
 ### Key measured improvements
 
@@ -61,19 +65,19 @@ Executed on `2026-12-12` against the final M6 release binary (`build/linux/x64/r
 | Minute 5 | `5.30%` | `6.85%` | `199.2 MiB` | `111.4 MiB` | `94.8 MiB` | `41` | `24` |
 | **5-min aggregate** | **`5.62%` (peak `29.25%`)** | **`6.91%` (`0.576%` machine)** | **`199.2 → 199.2 MiB` (peak `211.9`)** | **`111.4 MiB`** | **`94.8 MiB`** | **`42` max** | **`24 → 24` (peak `42`)** |
 
-**Soak verdict (5 minutes):**
-- **Zero memory leak:** RSS started at `199.2 MiB` and ended at `199.2 MiB` (PSS `111.4 MiB`, Private `94.8 MiB`, normal periodic Dart GC sawtooth between 199–208 MiB).
-- **Zero file descriptor or thread leak:** FDs remained at `24 → 24`; threads remained bounded at `40–42`; transient children maxed at `1` (reaped immediately).
-- **60s periodic refresh:** Total CPU averaged `6.91%` vs `5.62%` self CPU (`~1.29%` child overhead over 5 minutes, reflecting the 60s `hermes gateway service-status --json` TTL refresh + `df` + `tailscale status --json`).
+**Soak observations (5 minutes — directional only; does not establish long-duration zero-leak proof):**
+- **Observed endpoints:** RSS started at `199.2 MiB` and ended at `199.2 MiB` (PSS `111.4 MiB`, Private `94.8 MiB`, normal periodic Dart GC sawtooth between `199–208 MiB`, peak `211.9 MiB`). A flat 5-minute endpoint is encouraging but does not replace an 8-hour soak.
+- **Stable FDs and threads over 5m:** FDs remained at `24 → 24`; threads remained bounded at `40–42`; transient children maxed at `1` (reaped immediately).
+- **60s periodic refresh:** Total CPU averaged `6.91%` vs `5.62%` self CPU (`~1.29%` child overhead over 5 minutes, reflecting the 60s `hermes gateway service-status --json` TTL refresh + `df` + `tailscale`).
 
 ## Assessment against provisional performance budgets
 
-| Budget target | Measured (Post-M6) | Status & engineering trade-off |
+| Budget target | Measured (M6–M7 & post-remediation) | Status & engineering trade-off |
 |---|---|---|
-| Startup `<= 2.0s` | **`0.052–0.053s`** (engine ready) | **Met** (well below budget) |
-| Full-mode RSS `<= 200 MiB` | **`198.5–199.2 MiB` RSS** (`111.4 MiB` PSS / `94.8 MiB` Private) | **Met** (PSS/Private well below 150 MiB; ~87 MiB of RSS is shared GTK/Mesa/Flutter runtime libraries) |
-| No unbounded memory, FD, thread, or subprocess growth | `199.2 → 199.2 MiB` RSS, `24 → 24` FDs, `40–42` threads over 5m soak | **Met** (5m automated soak; 8h user soak pending) |
-| Full idle CPU `<= 1.0%` of 1 core | `5.71–5.96%` of 1 core (`0.496%` machine-wide) at 1 Hz; `2.99%` of 1 core (`0.249%` machine-wide) at 3s/5s/30s | **Above 1-core aspirational target; documented trade-off.** Per-thread `/proc/<pid>/task/*/stat` profiling shows ~90% of CPU is Flutter GTK + Impeller OpenGLES + Mesa driver frame submission at 1 Hz rather than telemetry parsing (<0.3% of 1 core). Increasing core interval to 2–3s in Preferences halves CPU proportionally without losing the Reactor Green aesthetic or adding native/Rust complexity. |
+| Startup `<= 2.0s` | **`0.052–0.054s`** (process-ready proxy only; first-frame render callback not yet instrumented) | **Proxy met; rendered first-frame timing remains unmeasured** |
+| Full-mode RSS `<= 200 MiB` | **`198.5–208.6 MiB` RSS** (`110.8–119.3 MiB` PSS / `94.4–102.7 MiB` Private) | **Near/slightly above 200 MiB RSS across packaged runs** (~85–95 MiB of RSS is shared GTK/Mesa/Flutter runtime libraries; PSS and Private remain well below 150 MiB) |
+| No unbounded memory, FD, thread, or subprocess growth | `199.2 → 199.2 MiB` RSS, `24 → 24` FDs, `40–42` threads over 5m soak | **5m endpoints stable; 8h user soak still required** |
+| Full idle CPU `<= 1.0%` of 1 core | `5.71–8.25%` of 1 core (`0.496–0.687%` machine-wide) at 1 Hz; `2.99–4.68%` of 1 core (`0.249–0.390%` machine-wide) at Economy `3s/5s/30s` | **Above 1-core aspirational target; documented trade-off.** Per-thread `/proc/<pid>/task/*/stat` profiling shows ~90% of CPU is Flutter GTK + Impeller OpenGLES + Mesa driver frame submission at 1 Hz rather than telemetry parsing (<0.3% of 1 core). Switching to the **Economy (`3s / 5s`)** preset reduces steady-state CPU by roughly 22%–62% depending on desktop load. |
 | Compact idle CPU `<= 0.5%` of 1 core | `4.76–5.05%` of 1 core (`0.421%` machine-wide) at 1 Hz | **Above 1-core aspirational target; same Flutter 1 Hz raster floor** (~20% lower than Full mode, 10 MiB lower RSS/PSS). |
 | Minimized CPU `<= 0.25%` of 1 core | Timer pause wired (`GDK_WINDOW_STATE_ICONIFIED` + `AppLifecycleState.hidden`) and unit-tested | **Automated unit-verified; live GNOME Wayland minimized measurement pending manual check** (Wayland does not allow synthetic client-driven unminimize/minimize instrumentation reliably without user interaction). |
 | Preferences open / Mode switching / Elevated workload / Active AI workload | Not individually benchmarked on live host in M6 (mode switching history preservation verified in widget tests; active AI workload intentionally not triggered without approval) | **Explicitly untested / outstanding manual checks.** |

@@ -32,9 +32,18 @@ class LocalHermesProvider implements HermesServiceProvider {
   Duration? _lastDescriptorMono;
 
   @override
-  Future<HermesStatusSample> sample() async {
+  Future<HermesStatusSample> sample({bool Function()? isCancelled}) async {
     final now = _clock.now();
     final monoNow = _clock.monotonicElapsed();
+
+    HermesStatusSample cancelledSample() => HermesStatusSample(
+      state: ServiceState.installedInactive,
+      source: 'preferences',
+      observedAt: _clock.now(),
+      diagnostic: 'Disabled in preferences',
+    );
+
+    if (isCancelled?.call() == true) return cancelledSample();
 
     final descriptorDue =
         _lastDescriptorMono == null ||
@@ -47,9 +56,13 @@ class LocalHermesProvider implements HermesServiceProvider {
         '--json',
       ], timeout: commandTimeout);
 
+      if (isCancelled?.call() == true) return cancelledSample();
+
       if (serviceRes.executableNotFound) {
         _cachedDescriptor = null;
         _lastDescriptorMono = null;
+        _cachedVersion = null;
+        _versionChecked = false;
         return HermesStatusSample(
           state: ServiceState.notInstalled,
           source: _source,
@@ -76,58 +89,90 @@ class LocalHermesProvider implements HermesServiceProvider {
         );
       }
 
+      // Refresh version alongside descriptor TTL so upgrades/reinstalls are reflected.
+      _versionChecked = false;
       await _ensureVersionLoaded();
+      if (isCancelled?.call() == true) return cancelledSample();
       _cachedDescriptor = serviceRes.isSuccess
           ? parseHermesServiceStatusJson(serviceRes.stdout)
           : null;
       _lastDescriptorMono = monoNow;
     }
 
+    if (isCancelled?.call() == true) return cancelledSample();
+
     final descriptor = _cachedDescriptor;
 
-    // Fast path: when Hermes confirmed systemd login service installation,
-    // query `systemctl --user is-active hermes-gateway.service` (~2ms C binary)
-    // instead of spawning the Python CLI every 10 seconds.
+    // Fast path: when Hermes confirmed user-scope systemd installation with a
+    // verified unit name, query `systemctl --user is-active <unit>` (~2ms C
+    // binary) instead of spawning the Python CLI every 10 seconds.
+    final safeUnitPattern = RegExp(r'^[A-Za-z0-9_.@-]+\.service$');
+    final candidateUnit = descriptor?.unitName ?? 'hermes-gateway.service';
+    final isUserScope =
+        descriptor?.scope == null || descriptor!.scope == 'user';
     if (descriptor != null &&
         descriptor.installed &&
-        descriptor.backend?.toLowerCase() == 'systemd') {
-      final sysRes = await _commandRunner.run('systemctl', const <String>[
+        descriptor.backend?.toLowerCase() == 'systemd' &&
+        isUserScope &&
+        safeUnitPattern.hasMatch(candidateUnit)) {
+      final sysRes = await _commandRunner.run('systemctl', <String>[
         '--user',
         'is-active',
-        'hermes-gateway.service',
+        candidateUnit,
       ], timeout: const Duration(seconds: 2));
+      if (isCancelled?.call() == true) return cancelledSample();
       if (!sysRes.executableNotFound &&
           !sysRes.timedOut &&
           !sysRes.permissionDenied) {
         final stateWord = sysRes.stdout.trim().toLowerCase();
-        if (stateWord == 'active' || stateWord == 'activating') {
-          return HermesStatusSample(
-            state: ServiceState.running,
-            version: _cachedVersion,
-            backend: descriptor.backend,
-            serviceInstalled: descriptor.installed,
-            serviceEnabled: descriptor.enabled,
-            source: 'systemctl --user is-active hermes-gateway.service',
-            observedAt: now,
-            diagnostic: 'Gateway active',
-          );
-        }
-        if (stateWord == 'inactive' ||
-            stateWord == 'deactivating' ||
-            stateWord == 'failed') {
-          return HermesStatusSample(
-            state: ServiceState.stopped,
-            version: _cachedVersion,
-            backend: descriptor.backend,
-            serviceInstalled: descriptor.installed,
-            serviceEnabled: descriptor.enabled,
-            source: 'systemctl --user is-active hermes-gateway.service',
-            observedAt: now,
-            diagnostic: 'Gateway service stopped',
-          );
+        final errLower = sysRes.stderr.toLowerCase();
+        final unitMissing =
+            errLower.contains('could not be found') ||
+            errLower.contains('not-found');
+        if (!unitMissing) {
+          if (stateWord == 'active') {
+            return HermesStatusSample(
+              state: ServiceState.running,
+              version: _cachedVersion,
+              backend: descriptor.backend,
+              serviceInstalled: descriptor.installed,
+              serviceEnabled: descriptor.enabled,
+              source: 'systemctl --user is-active $candidateUnit',
+              observedAt: now,
+              diagnostic: 'Gateway active',
+            );
+          }
+          if (stateWord == 'activating') {
+            return HermesStatusSample(
+              state: ServiceState.unknown,
+              version: _cachedVersion,
+              backend: descriptor.backend,
+              serviceInstalled: descriptor.installed,
+              serviceEnabled: descriptor.enabled,
+              source: 'systemctl --user is-active $candidateUnit',
+              observedAt: now,
+              diagnostic: 'Gateway starting (activating)',
+            );
+          }
+          if (stateWord == 'inactive' ||
+              stateWord == 'deactivating' ||
+              stateWord == 'failed') {
+            return HermesStatusSample(
+              state: ServiceState.stopped,
+              version: _cachedVersion,
+              backend: descriptor.backend,
+              serviceInstalled: descriptor.installed,
+              serviceEnabled: descriptor.enabled,
+              source: 'systemctl --user is-active $candidateUnit',
+              observedAt: now,
+              diagnostic: 'Gateway service stopped',
+            );
+          }
         }
       }
     }
+
+    if (isCancelled?.call() == true) return cancelledSample();
 
     // Fallback: query live runtime state via `hermes gateway status` (no --deep/--full).
     final statusRes = await _commandRunner.run('hermes', const <String>[
@@ -135,9 +180,13 @@ class LocalHermesProvider implements HermesServiceProvider {
       'status',
     ], timeout: commandTimeout);
 
+    if (isCancelled?.call() == true) return cancelledSample();
+
     if (statusRes.executableNotFound) {
       _cachedDescriptor = null;
       _lastDescriptorMono = null;
+      _cachedVersion = null;
+      _versionChecked = false;
       return HermesStatusSample(
         state: ServiceState.notInstalled,
         source: _source,

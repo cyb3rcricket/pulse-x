@@ -96,6 +96,10 @@ class OllamaStatusSample {
     required this.source,
     required this.observedAt,
     this.version,
+    this.inventoryAvailable = true,
+    this.inventoryDiagnostic,
+    this.skippedInvalidInstalledCount = 0,
+    this.skippedInvalidLoadedCount = 0,
     this.isStale = false,
     this.staleSince,
     this.diagnostic,
@@ -118,6 +122,10 @@ class OllamaStatusSample {
   final List<OllamaLoadedModel> loadedModels;
   final String source;
   final DateTime observedAt;
+  final bool inventoryAvailable;
+  final String? inventoryDiagnostic;
+  final int skippedInvalidInstalledCount;
+  final int skippedInvalidLoadedCount;
   final bool isStale;
   final DateTime? staleSince;
   final String? diagnostic;
@@ -134,6 +142,10 @@ class OllamaStatusSample {
       loadedModels: loadedModels,
       source: source,
       observedAt: observedAt,
+      inventoryAvailable: inventoryAvailable,
+      inventoryDiagnostic: inventoryDiagnostic,
+      skippedInvalidInstalledCount: skippedInvalidInstalledCount,
+      skippedInvalidLoadedCount: skippedInvalidLoadedCount,
       isStale: true,
       staleSince: staleSince ?? observedAt,
       diagnostic: diagnostic ?? this.diagnostic,
@@ -175,6 +187,21 @@ class HermesStatusSample {
   final bool isStale;
   final DateTime? staleSince;
   final String? diagnostic;
+
+  HermesStatusSample markStale({required DateTime at, String? diagnostic}) {
+    return HermesStatusSample(
+      state: state,
+      version: version,
+      backend: backend,
+      serviceInstalled: serviceInstalled,
+      serviceEnabled: serviceEnabled,
+      source: source,
+      observedAt: observedAt,
+      isStale: true,
+      staleSince: staleSince ?? observedAt,
+      diagnostic: diagnostic ?? this.diagnostic,
+    );
+  }
 }
 
 /// Read-only Tailscale status sample with privacy-safe defaults.
@@ -217,6 +244,22 @@ class TailscaleStatusSample {
   final bool isStale;
   final DateTime? staleSince;
   final String? diagnostic;
+
+  TailscaleStatusSample markStale({required DateTime at, String? diagnostic}) {
+    return TailscaleStatusSample(
+      state: state,
+      daemonAvailable: daemonAvailable,
+      backendState: backendState,
+      version: version,
+      localDeviceOs: localDeviceOs,
+      healthWarningCount: healthWarningCount,
+      source: source,
+      observedAt: observedAt,
+      isStale: true,
+      staleSince: staleSince ?? observedAt,
+      diagnostic: diagnostic ?? this.diagnostic,
+    );
+  }
 }
 
 /// Immutable snapshot of all optional Neural Subsystem & connectivity services.

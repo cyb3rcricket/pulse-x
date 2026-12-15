@@ -48,7 +48,8 @@ nas.local:/vol nfs4   10000000000 5000000000  5000000000      50% /mnt/nas
 
         final runner = FakeCommandRunner((executable, args) async {
           expect(executable, 'df');
-          expect(args, <String>['-B1', '-P', '-T']);
+          expect(args.take(4), <String>['-l', '-B1', '-P', '-T']);
+          expect(args, containsAllInOrder(<String>['-x', 'fuse.sshfs']));
           if (shouldTimeout) {
             return const CommandResult(
               exitCode: -1,

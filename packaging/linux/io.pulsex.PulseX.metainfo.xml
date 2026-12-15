@@ -5,6 +5,11 @@
   <project_license>MIT</project_license>
   <name>Pulse X</name>
   <summary>System Control Module — local hardware and AI resource monitor</summary>
+  <developer id="io.pulsex">
+    <name>Pulse X Project</name>
+  </developer>
+  <url type="homepage">https://github.com/Cyb3rCricket/pulse-x</url>
+  <url type="bugtracker">https://github.com/Cyb3rCricket/pulse-x/issues</url>
   <description>
     <p>
       Pulse X is a standalone, read-only Linux desktop resource monitor featuring

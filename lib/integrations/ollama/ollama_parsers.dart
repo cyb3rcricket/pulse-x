@@ -17,10 +17,20 @@ String? parseOllamaVersionJson(String body) {
   }
 }
 
-/// Parses `GET /api/tags` JSON payload into installed local Ollama models.
-///
-/// Returns null if the payload is malformed JSON or missing a `models` list.
-List<OllamaInstalledModel>? parseOllamaTagsJson(String body) {
+/// Detailed parse result distinguishing valid entries from skipped invalid rows.
+class OllamaParsedList<T> {
+  const OllamaParsedList({
+    required this.items,
+    required this.skippedInvalidCount,
+  });
+
+  final List<T> items;
+  final int skippedInvalidCount;
+}
+
+/// Parses `GET /api/tags` JSON payload into installed local Ollama models with
+/// explicit tracking of any malformed/unrecognized model rows.
+OllamaParsedList<OllamaInstalledModel>? parseOllamaTagsDetailed(String body) {
   try {
     final decoded = jsonDecode(body);
     if (decoded is! Map<String, dynamic>) return null;
@@ -28,11 +38,18 @@ List<OllamaInstalledModel>? parseOllamaTagsJson(String body) {
     if (rawModels is! List<dynamic>) return null;
 
     final models = <OllamaInstalledModel>[];
+    var skipped = 0;
     for (final entry in rawModels) {
-      if (entry is! Map<String, dynamic>) continue;
+      if (entry is! Map<String, dynamic>) {
+        skipped++;
+        continue;
+      }
       final name =
           _nonEmptyString(entry['name']) ?? _nonEmptyString(entry['model']);
-      if (name == null) continue;
+      if (name == null) {
+        skipped++;
+        continue;
+      }
 
       final details = entry['details'] is Map<String, dynamic>
           ? entry['details'] as Map<String, dynamic>
@@ -50,18 +67,23 @@ List<OllamaInstalledModel>? parseOllamaTagsJson(String body) {
         ),
       );
     }
-    return List<OllamaInstalledModel>.unmodifiable(models);
+    return OllamaParsedList<OllamaInstalledModel>(
+      items: List<OllamaInstalledModel>.unmodifiable(models),
+      skippedInvalidCount: skipped,
+    );
   } catch (_) {
     return null;
   }
 }
 
-/// Parses `GET /api/ps` JSON payload into currently resident (loaded) models.
+/// Parses `GET /api/tags` JSON payload into installed local Ollama models.
 ///
-/// Optionally enriches missing `context_length`, `parameter_size`, or
-/// `quantization_level` from [installedByName] when `/api/ps` omits them.
 /// Returns null if the payload is malformed JSON or missing a `models` list.
-List<OllamaLoadedModel>? parseOllamaPsJson(
+List<OllamaInstalledModel>? parseOllamaTagsJson(String body) =>
+    parseOllamaTagsDetailed(body)?.items;
+
+/// Detailed parse for `GET /api/ps` tracking any skipped invalid entries.
+OllamaParsedList<OllamaLoadedModel>? parseOllamaPsDetailed(
   String body, {
   Map<String, OllamaInstalledModel> installedByName =
       const <String, OllamaInstalledModel>{},
@@ -73,11 +95,18 @@ List<OllamaLoadedModel>? parseOllamaPsJson(
     if (rawModels is! List<dynamic>) return null;
 
     final models = <OllamaLoadedModel>[];
+    var skipped = 0;
     for (final entry in rawModels) {
-      if (entry is! Map<String, dynamic>) continue;
+      if (entry is! Map<String, dynamic>) {
+        skipped++;
+        continue;
+      }
       final name =
           _nonEmptyString(entry['name']) ?? _nonEmptyString(entry['model']);
-      if (name == null) continue;
+      if (name == null) {
+        skipped++;
+        continue;
+      }
 
       final details = entry['details'] is Map<String, dynamic>
           ? entry['details'] as Map<String, dynamic>
@@ -109,11 +138,25 @@ List<OllamaLoadedModel>? parseOllamaPsJson(
         ),
       );
     }
-    return List<OllamaLoadedModel>.unmodifiable(models);
+    return OllamaParsedList<OllamaLoadedModel>(
+      items: List<OllamaLoadedModel>.unmodifiable(models),
+      skippedInvalidCount: skipped,
+    );
   } catch (_) {
     return null;
   }
 }
+
+/// Parses `GET /api/ps` JSON payload into currently resident (loaded) models.
+///
+/// Optionally enriches missing `context_length`, `parameter_size`, or
+/// `quantization_level` from [installedByName] when `/api/ps` omits them.
+/// Returns null if the payload is malformed JSON or missing a `models` list.
+List<OllamaLoadedModel>? parseOllamaPsJson(
+  String body, {
+  Map<String, OllamaInstalledModel> installedByName =
+      const <String, OllamaInstalledModel>{},
+}) => parseOllamaPsDetailed(body, installedByName: installedByName)?.items;
 
 String? _nonEmptyString(Object? value) {
   if (value is String && value.trim().isNotEmpty) {

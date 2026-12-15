@@ -54,13 +54,17 @@ Linux distribution (e.g., Zorin OS / Ubuntu):
 
 ## 4. Fonts
 
-Pulse X does not redistribute proprietary or commercial fonts. At runtime on Linux,
-text renders using the host operating system's installed sans-serif and monospace
-fonts resolved through Fontconfig, plus the bundled Material Icons glyph set from the
-Flutter SDK (Apache-2.0, documented in `data/flutter_assets/NOTICES.Z`).
+Pulse X does not bundle or redistribute third-party or commercial font files
+(`uses-material-design: false` in `pubspec.yaml`). All UI glyphs and application
+icons are original vector artwork, and text renders at runtime on Linux using
+the host operating system's installed sans-serif and monospace fonts resolved
+through Fontconfig.
 
 ## 5. Optional Local Integrations (Not Bundled)
 
-Pulse X optionally reads local status from independently installed tools if present on
-the user's machine (`ollama`, `hermes`, `tailscale`, `systemctl`, `lspci`, `nvidia-smi`,
-`df`). None of these tools are bundled, redistributed, started, or modified by Pulse X.
+Pulse X optionally executes read-only local status CLI tools when present and
+enabled on the user's machine (`df`, `lspci`, `nvidia-smi`, `systemctl`,
+`hermes`, `tailscale`), and queries local loopback HTTP metadata for `ollama`
+(using a non-executing path presence check if the local daemon is not listening).
+None of these tools are bundled or redistributed, and Pulse X never starts,
+stops, installs, or modifies system services.

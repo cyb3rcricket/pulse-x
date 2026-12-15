@@ -73,6 +73,25 @@ class CpuSample {
   final String? temperatureSensorLabel;
   final Measurement<double>? clockFrequencyHz;
   final String? clockLabel;
+
+  CpuSample markStale({required DateTime at, String? diagnostic}) {
+    return CpuSample(
+      utilization: utilization.markStale(at: at, diagnostic: diagnostic),
+      logicalCores: logicalCores,
+      modelName: modelName,
+      idleConvention: idleConvention,
+      temperatureCelsius: temperatureCelsius?.markStale(
+        at: at,
+        diagnostic: diagnostic,
+      ),
+      temperatureSensorLabel: temperatureSensorLabel,
+      clockFrequencyHz: clockFrequencyHz?.markStale(
+        at: at,
+        diagnostic: diagnostic,
+      ),
+      clockLabel: clockLabel,
+    );
+  }
 }
 
 /// Normalized memory, swap capacity, and swap activity sample (bytes internally).
@@ -153,6 +172,30 @@ class MemorySample {
   final String? diagnostic;
 
   bool get swapDisabled => swapTotalBytes == 0;
+
+  MemorySample markStale({required DateTime at, String? diagnostic}) {
+    return MemorySample(
+      totalBytes: totalBytes,
+      usedBytes: usedBytes,
+      availableBytes: availableBytes,
+      usedPercent: usedPercent.markStale(at: at, diagnostic: diagnostic),
+      swapTotalBytes: swapTotalBytes,
+      swapUsedBytes: swapUsedBytes,
+      swapPercent: swapPercent,
+      swapInPagesPerSec: swapInPagesPerSec?.markStale(
+        at: at,
+        diagnostic: diagnostic,
+      ),
+      swapOutPagesPerSec: swapOutPagesPerSec?.markStale(
+        at: at,
+        diagnostic: diagnostic,
+      ),
+      source: source,
+      observedAt: observedAt,
+      status: status == MetricStatus.valid ? MetricStatus.stale : status,
+      diagnostic: diagnostic ?? this.diagnostic,
+    );
+  }
 }
 
 /// Normalized telemetry for a single discovered GPU device.
@@ -192,6 +235,30 @@ class GpuDeviceSample {
   final DateTime observedAt;
   final MetricStatus status;
   final String? diagnostic;
+
+  GpuDeviceSample markStale({required DateTime at, String? diagnostic}) {
+    return GpuDeviceSample(
+      id: id,
+      name: name,
+      vendor: vendor,
+      driver: driver,
+      isIntegrated: isIntegrated,
+      utilization: utilization.markStale(at: at, diagnostic: diagnostic),
+      temperatureCelsius: temperatureCelsius.markStale(
+        at: at,
+        diagnostic: diagnostic,
+      ),
+      temperatureLabel: temperatureLabel,
+      vramUsedBytes: vramUsedBytes,
+      vramTotalBytes: vramTotalBytes,
+      vramPercent: vramPercent,
+      vramLabel: vramLabel,
+      source: source,
+      observedAt: observedAt,
+      status: status == MetricStatus.valid ? MetricStatus.stale : status,
+      diagnostic: diagnostic ?? this.diagnostic,
+    );
+  }
 }
 
 /// Collection of discovered GPU devices and current selection.
@@ -242,6 +309,19 @@ class GpuSample {
       }
     }
     return devices.first;
+  }
+
+  GpuSample markStale({required DateTime at, String? diagnostic}) {
+    return GpuSample(
+      devices: devices
+          .map((d) => d.markStale(at: at, diagnostic: diagnostic))
+          .toList(growable: false),
+      selectedDeviceId: selectedDeviceId,
+      source: source,
+      observedAt: observedAt,
+      status: status == MetricStatus.valid ? MetricStatus.stale : status,
+      diagnostic: diagnostic ?? this.diagnostic,
+    );
   }
 }
 
@@ -311,6 +391,19 @@ class NetworkSample {
   final DateTime observedAt;
   final MetricStatus status;
   final String? diagnostic;
+
+  NetworkSample markStale({required DateTime at, String? diagnostic}) {
+    return NetworkSample(
+      interfaceName: interfaceName,
+      availableInterfaces: availableInterfaces,
+      rxBytesPerSec: rxBytesPerSec.markStale(at: at, diagnostic: diagnostic),
+      txBytesPerSec: txBytesPerSec.markStale(at: at, diagnostic: diagnostic),
+      source: source,
+      observedAt: observedAt,
+      status: status == MetricStatus.valid ? MetricStatus.stale : status,
+      diagnostic: diagnostic ?? this.diagnostic,
+    );
+  }
 }
 
 /// Normalized physical disk I/O throughput sample (bytes/second internally).
@@ -379,6 +472,25 @@ class DiskIoSample {
   final DateTime observedAt;
   final MetricStatus status;
   final String? diagnostic;
+
+  DiskIoSample markStale({required DateTime at, String? diagnostic}) {
+    return DiskIoSample(
+      devices: devices,
+      readBytesPerSec: readBytesPerSec.markStale(
+        at: at,
+        diagnostic: diagnostic,
+      ),
+      writeBytesPerSec: writeBytesPerSec.markStale(
+        at: at,
+        diagnostic: diagnostic,
+      ),
+      isActive: false,
+      source: source,
+      observedAt: observedAt,
+      status: status == MetricStatus.valid ? MetricStatus.stale : status,
+      diagnostic: diagnostic ?? this.diagnostic,
+    );
+  }
 }
 
 /// Normalized storage volume measurement (bytes internally).
@@ -444,6 +556,17 @@ class StorageSample {
   final MetricStatus status;
   final bool includeEfiPartitions;
   final String? diagnostic;
+
+  StorageSample markStale({required DateTime at, String? diagnostic}) {
+    return StorageSample(
+      volumes: volumes,
+      source: source,
+      observedAt: observedAt,
+      status: status == MetricStatus.valid ? MetricStatus.stale : status,
+      includeEfiPartitions: includeEfiPartitions,
+      diagnostic: diagnostic ?? this.diagnostic,
+    );
+  }
 }
 
 /// Basic system identity and monotonic uptime sample.
@@ -507,6 +630,19 @@ class SystemInfoSample {
   final DateTime observedAt;
   final MetricStatus status;
   final String? diagnostic;
+
+  SystemInfoSample markStale({required DateTime at, String? diagnostic}) {
+    return SystemInfoSample(
+      osName: osName,
+      kernelVersion: kernelVersion,
+      hostname: hostname,
+      uptime: uptime.markStale(at: at, diagnostic: diagnostic),
+      source: source,
+      observedAt: observedAt,
+      status: status == MetricStatus.valid ? MetricStatus.stale : status,
+      diagnostic: diagnostic ?? this.diagnostic,
+    );
+  }
 }
 
 /// Immutable snapshot published by the sampling coordinator to the UI.

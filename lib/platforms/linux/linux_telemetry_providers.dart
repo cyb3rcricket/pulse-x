@@ -45,8 +45,10 @@ class LinuxCpuProvider implements CpuTelemetryProvider {
   @override
   Future<CpuSample> sample() async {
     final now = _clock.now();
-    await _ensureStaticInfoLoaded();
-    await _refreshSensorsIfDue(now);
+    final refreshedSensors = await _refreshSensorsIfDue(now);
+    if (!refreshedSensors) {
+      await _ensureStaticInfoLoaded();
+    }
 
     final statText = await _fileReader.readAsStringIfExists(_statPath);
     if (statText == null) {
@@ -146,27 +148,29 @@ class LinuxCpuProvider implements CpuTelemetryProvider {
     );
   }
 
-  Future<void> _ensureStaticInfoLoaded() async {
-    if (_staticInfoLoaded) return;
-    _staticInfoLoaded = true;
+  Future<void> _ensureStaticInfoLoaded({bool forceRefresh = false}) async {
+    if (_staticInfoLoaded && !forceRefresh && _logicalCores != null) return;
     final cpuInfo = await _fileReader.readAsStringIfExists(_cpuInfoPath);
     if (cpuInfo != null) {
       final parsed = parseProcCpuInfo(cpuInfo);
-      _modelName = parsed.modelName;
-      _logicalCores = parsed.logicalCores;
+      if (parsed.modelName != null) _modelName = parsed.modelName;
+      if (parsed.logicalCores != null) _logicalCores = parsed.logicalCores;
+      _staticInfoLoaded = true;
     }
   }
 
-  Future<void> _refreshSensorsIfDue(DateTime now) async {
+  Future<bool> _refreshSensorsIfDue(DateTime now) async {
     final monoNow = _clock.monotonicElapsed();
     if (_lastSensorReadMono != null &&
         (monoNow - _lastSensorReadMono!) < _sensorRefreshInterval) {
-      return;
+      return false;
     }
     _lastSensorReadMono = monoNow;
 
+    await _ensureStaticInfoLoaded(forceRefresh: true);
     await _readCpuTemperature(now);
     await _readCpuClock(now);
+    return true;
   }
 
   Future<void> _readCpuTemperature(DateTime now) async {
@@ -178,37 +182,62 @@ class LinuxCpuProvider implements CpuTelemetryProvider {
       'acpitz',
     ];
     final hwmonDirs = await _fileReader.listDirectory(_hwmonRoot);
-    final byDriver = <String, String>{};
+    final byDriver = <String, List<String>>{};
 
     for (final dir in hwmonDirs) {
       final name = (await _fileReader.readAsStringIfExists('$dir/name'))
           ?.trim()
           .toLowerCase();
       if (name != null && name.isNotEmpty) {
-        byDriver.putIfAbsent(name, () => dir);
+        byDriver.putIfAbsent(name, () => <String>[]).add(dir);
       }
     }
 
     for (final driver in preferredDrivers) {
-      final dir = byDriver[driver];
-      if (dir == null) continue;
-      final raw = await _fileReader.readAsStringIfExists('$dir/temp1_input');
-      if (raw == null) continue;
-      final milliC = int.tryParse(raw.trim());
-      if (milliC != null && milliC > 0) {
-        final lbl = (await _fileReader.readAsStringIfExists('$dir/temp1_label'))
-            ?.trim();
-        _cachedTemp = Measurement<double>.valid(
-          value: milliC / 1000.0,
-          unit: 'C',
-          source: '$dir/temp1_input',
-          observedAt: now,
-        );
-        _cachedTempLabel = lbl != null && lbl.isNotEmpty
-            ? '$driver ($lbl)'
-            : driver;
-        return;
+      final dirs = byDriver[driver];
+      if (dirs == null || dirs.isEmpty) continue;
+      final readings = <({double tempC, String? label, String source})>[];
+      for (final dir in dirs) {
+        final raw = await _fileReader.readAsStringIfExists('$dir/temp1_input');
+        if (raw == null) continue;
+        final milliC = int.tryParse(raw.trim());
+        if (milliC != null && milliC > 0) {
+          final lbl = (await _fileReader.readAsStringIfExists(
+            '$dir/temp1_label',
+          ))?.trim();
+          readings.add((
+            tempC: milliC / 1000.0,
+            label: lbl != null && lbl.isNotEmpty ? lbl : null,
+            source: '$dir/temp1_input',
+          ));
+        }
       }
+      if (readings.isEmpty) continue;
+
+      // On multi-socket systems, report the highest package temperature and
+      // disclose the socket/sensor count.
+      readings.sort((a, b) => b.tempC.compareTo(a.tempC));
+      final top = readings.first;
+      _cachedTemp = Measurement<double>.valid(
+        value: top.tempC,
+        unit: 'C',
+        source: top.source,
+        observedAt: now,
+      );
+      if (driver == 'acpitz') {
+        _cachedTempLabel = readings.length > 1
+            ? 'ACPI thermal zone (acpitz, max of ${readings.length})'
+            : 'ACPI thermal zone (acpitz)';
+      } else if (readings.length > 1) {
+        _cachedTempLabel = top.label != null
+            ? '$driver (${top.label}, max of ${readings.length} packages)'
+            : '$driver (max of ${readings.length} packages)';
+      } else {
+        _cachedTempLabel = top.label != null
+            ? '$driver (${top.label})'
+            : driver;
+      }
+      return;
     }
 
     _cachedTemp = Measurement<double>.unavailable(
@@ -336,10 +365,14 @@ class LinuxMemoryProvider implements MemoryTelemetryProvider {
     Measurement<double>? swapInRate;
     Measurement<double>? swapOutRate;
     final vmstat = await _fileReader.readAsStringIfExists(_vmstatPath);
-    if (vmstat != null) {
+    if (vmstat == null) {
+      resetBaseline();
+    } else {
       final current = parseProcVmstatSwap(vmstat);
       final monoNow = _clock.monotonicElapsed();
-      if (current != null) {
+      if (current == null) {
+        resetBaseline();
+      } else {
         final prev = _previousSwapCounters;
         final prevMono = _previousSwapMono;
         _previousSwapCounters = current;
@@ -381,6 +414,17 @@ class LinuxMemoryProvider implements MemoryTelemetryProvider {
               source: _vmstatPath,
               observedAt: now,
             );
+          } else {
+            swapInRate = Measurement<double>.warmingUp(
+              unit: 'pages/s',
+              source: _vmstatPath,
+              observedAt: now,
+            );
+            swapOutRate = Measurement<double>.warmingUp(
+              unit: 'pages/s',
+              source: _vmstatPath,
+              observedAt: now,
+            );
           }
         }
       }
@@ -404,9 +448,14 @@ class LinuxMemoryProvider implements MemoryTelemetryProvider {
   }
 
   @override
-  void dispose() {
+  void resetBaseline() {
     _previousSwapCounters = null;
     _previousSwapMono = null;
+  }
+
+  @override
+  void dispose() {
+    resetBaseline();
   }
 }
 
@@ -418,12 +467,27 @@ class LinuxStorageProvider implements StorageTelemetryProvider {
   LinuxStorageProvider({
     required this._commandRunner,
     required this._clock,
+    this.fileReader,
     this._includeEfiPartitions = false,
   });
 
-  static const String _source = 'df -B1 -P -T';
+  static const String _source = 'df -l -B1 -P -T';
+  static const String _mountsPath = '/proc/mounts';
+  static const List<String> _staticExcludedFsTypes = <String>[
+    'fuse',
+    'fuse.sshfs',
+    'fuse.gvfsd-fuse',
+    'fuse.portal',
+    'fuse.snapfuse',
+    'fuse.rclone',
+    'fuse.s3fs',
+    'fuse.davfs',
+    'fuse.curlftpfs',
+    'fuse.gcsfuse',
+  ];
 
   final CommandRunner _commandRunner;
+  final FileReader? fileReader;
   final Clock _clock;
   bool _includeEfiPartitions;
 
@@ -438,14 +502,39 @@ class LinuxStorageProvider implements StorageTelemetryProvider {
     _includeEfiPartitions = include;
   }
 
+  Future<List<String>> _buildDfArguments() async {
+    final excluded = <String>{..._staticExcludedFsTypes};
+    final mountsRaw = await fileReader?.readAsStringIfExists(_mountsPath);
+    if (mountsRaw != null) {
+      final safeFsType = RegExp(r'^[A-Za-z0-9._+-]+$');
+      for (final line in mountsRaw.split('\n')) {
+        final parts = line.trim().split(RegExp(r'\s+'));
+        if (parts.length < 3) continue;
+        final fsType = parts[2];
+        if (fsType.startsWith('fuse.') && safeFsType.hasMatch(fsType)) {
+          excluded.add(fsType);
+        }
+      }
+    }
+
+    final args = <String>['-l', '-B1', '-P', '-T'];
+    for (final fsType in excluded) {
+      args
+        ..add('-x')
+        ..add(fsType);
+    }
+    return args;
+  }
+
   @override
   Future<StorageSample> sample() async {
     final now = _clock.now();
-    final result = await _commandRunner.run('df', const <String>[
-      '-B1',
-      '-P',
-      '-T',
-    ], timeout: const Duration(seconds: 3));
+    final args = await _buildDfArguments();
+    final result = await _commandRunner.run(
+      'df',
+      args,
+      timeout: const Duration(seconds: 3),
+    );
 
     if (result.timedOut) {
       return StorageSample(
@@ -458,6 +547,39 @@ class LinuxStorageProvider implements StorageTelemetryProvider {
       );
     }
 
+    if (result.executableNotFound) {
+      return StorageSample(
+        volumes: const <StorageVolume>[],
+        source: _source,
+        observedAt: now,
+        status: MetricStatus.error,
+        includeEfiPartitions: _includeEfiPartitions,
+        diagnostic: 'Storage capacity utility unavailable',
+      );
+    }
+
+    if (result.permissionDenied) {
+      return StorageSample(
+        volumes: const <StorageVolume>[],
+        source: _source,
+        observedAt: now,
+        status: MetricStatus.error,
+        includeEfiPartitions: _includeEfiPartitions,
+        diagnostic: 'Permission denied querying local storage',
+      );
+    }
+
+    if (result.outputLimitExceeded) {
+      return StorageSample(
+        volumes: const <StorageVolume>[],
+        source: _source,
+        observedAt: now,
+        status: MetricStatus.error,
+        includeEfiPartitions: _includeEfiPartitions,
+        diagnostic: 'Storage capacity output exceeded safety limit',
+      );
+    }
+
     if (!result.isSuccess && result.stdout.trim().isEmpty) {
       return StorageSample(
         volumes: const <StorageVolume>[],
@@ -465,9 +587,8 @@ class LinuxStorageProvider implements StorageTelemetryProvider {
         observedAt: now,
         status: MetricStatus.error,
         includeEfiPartitions: _includeEfiPartitions,
-        diagnostic: result.stderr.trim().isEmpty
-            ? 'df exited with code ${result.exitCode}'
-            : result.stderr.trim(),
+        diagnostic:
+            'Local storage capacity query failed (exit ${result.exitCode})',
       );
     }
 
@@ -618,7 +739,11 @@ TelemetryProviderSet createLinuxProviderSet({
       commandRunner: commandRunner,
       clock: clock,
     ),
-    storage: LinuxStorageProvider(commandRunner: commandRunner, clock: clock),
+    storage: LinuxStorageProvider(
+      commandRunner: commandRunner,
+      fileReader: fileReader,
+      clock: clock,
+    ),
     diskIo: LinuxDiskIoProvider(fileReader: fileReader, clock: clock),
     network: LinuxNetworkProvider(fileReader: fileReader, clock: clock),
     systemInfo: LinuxSystemInfoProvider(fileReader: fileReader, clock: clock),

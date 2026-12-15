@@ -431,7 +431,9 @@ class _MetallicGlyphButtonState extends State<_MetallicGlyphButton> {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
+      enabled: true,
       label: widget.tooltip,
+      onTap: widget.onPressed,
       excludeSemantics: true,
       child: Tooltip(
         message: widget.tooltip,
@@ -579,7 +581,9 @@ class _MetallicHeaderButtonState extends State<_MetallicHeaderButton> {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
+      enabled: true,
       label: widget.tooltip,
+      onTap: widget.onPressed,
       excludeSemantics: true,
       child: Tooltip(
         message: widget.tooltip,
@@ -751,7 +755,43 @@ class _ChassisFooter extends StatelessWidget {
       ),
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
-          if (constraints.maxWidth < 560) {
+          final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+          final wideThreshold = 740.0 * textScale.clamp(1.0, 2.2);
+          if (constraints.maxWidth < wideThreshold) {
+            if (compact) {
+              return Row(
+                children: <Widget>[
+                  Flexible(
+                    flex: 0,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: constraints.maxWidth * 0.42,
+                      ),
+                      child: Text(
+                        versionLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: ReactorGreenPalette.textBright,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: accent, fontSize: 10.5),
+                    ),
+                  ),
+                ],
+              );
+            }
             return Wrap(
               spacing: 10,
               runSpacing: 3,
@@ -759,6 +799,8 @@ class _ChassisFooter extends StatelessWidget {
               children: <Widget>[
                 Text(
                   versionLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: ReactorGreenPalette.textBright,
                     fontSize: 10.5,
@@ -766,9 +808,16 @@ class _ChassisFooter extends StatelessWidget {
                     letterSpacing: 0.5,
                   ),
                 ),
-                Text(summary, style: TextStyle(color: accent, fontSize: 10.5)),
+                Text(
+                  summary,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: accent, fontSize: 10.5),
+                ),
                 Text(
                   timestampText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: ReactorGreenPalette.textBright,
                     fontSize: 10.5,
@@ -781,13 +830,18 @@ class _ChassisFooter extends StatelessWidget {
 
           return Row(
             children: <Widget>[
-              Text(
-                versionLabel,
-                style: const TextStyle(
-                  color: ReactorGreenPalette.textBright,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.6,
+              Flexible(
+                flex: 0,
+                child: Text(
+                  versionLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: ReactorGreenPalette.textBright,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                  ),
                 ),
               ),
               const _FooterDivider(),
@@ -806,13 +860,18 @@ class _ChassisFooter extends StatelessWidget {
                 ),
               ),
               const _FooterDivider(),
-              Text(
-                timestampText,
-                style: const TextStyle(
-                  color: ReactorGreenPalette.textBright,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: ReactorGreenTypography.tabular,
+              Flexible(
+                flex: 0,
+                child: Text(
+                  timestampText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: ReactorGreenPalette.textBright,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: ReactorGreenTypography.tabular,
+                  ),
                 ),
               ),
             ],

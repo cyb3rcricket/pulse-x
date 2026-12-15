@@ -334,16 +334,40 @@ class AppSettings {
     };
   }
 
-  /// Parses JSON map with schema migration and strict type/range validation.
-  /// Any invalid field falls back safely to its default value.
-  static AppSettings fromJson(Map<String, dynamic> json) {
-    final version = _asInt(json['schemaVersion']) ?? 1;
-    // Future schema migrations (v1 -> v2, etc.) plug in here.
-    if (version > currentSchemaVersion) {
-      // Unknown future schema: preserve recognizable fields safely.
+  /// Parses JSON map with schema validation and fail-closed privacy semantics
+  /// for optional integration toggles.
+  ///
+  /// When an existing settings document has an invalid/missing `schemaVersion`
+  /// or malformed/missing `enableOllama`, `enableHermes`, or `enableTailscale`
+  /// fields, affected integration toggles fail closed (`false`) and
+  /// [AppSettingsParseResult.recoveredFromCorruption] is reported as `true`.
+  static AppSettingsParseResult parseJson(Map<String, dynamic> json) {
+    final rawVersion = json['schemaVersion'];
+    final schemaValid = rawVersion is int && rawVersion >= 1;
+    final malformedIntegrations = <String>[];
+
+    bool parseIntegrationToggle(String key) {
+      if (!schemaValid) {
+        malformedIntegrations.add(key);
+        return false;
+      }
+      if (!json.containsKey(key)) {
+        malformedIntegrations.add(key);
+        return false;
+      }
+      final raw = json[key];
+      if (raw is bool) {
+        return raw;
+      }
+      malformedIntegrations.add(key);
+      return false;
     }
 
-    return AppSettings(
+    final enableOllama = parseIntegrationToggle('enableOllama');
+    final enableHermes = parseIntegrationToggle('enableHermes');
+    final enableTailscale = parseIntegrationToggle('enableTailscale');
+
+    final settings = AppSettings(
       schemaVersion: currentSchemaVersion,
       startInCompactMode:
           _asBool(json['startInCompactMode']) ?? defaults.startInCompactMode,
@@ -387,10 +411,9 @@ class AppSettings {
       includeEfiPartitions:
           _asBool(json['includeEfiPartitions']) ??
           defaults.includeEfiPartitions,
-      enableOllama: _asBool(json['enableOllama']) ?? defaults.enableOllama,
-      enableHermes: _asBool(json['enableHermes']) ?? defaults.enableHermes,
-      enableTailscale:
-          _asBool(json['enableTailscale']) ?? defaults.enableTailscale,
+      enableOllama: enableOllama,
+      enableHermes: enableHermes,
+      enableTailscale: enableTailscale,
       showExtendedModelDetails:
           _asBool(json['showExtendedModelDetails']) ??
           defaults.showExtendedModelDetails,
@@ -414,7 +437,25 @@ class AppSettings {
       minimizeToTray:
           _asBool(json['minimizeToTray']) ?? defaults.minimizeToTray,
     ).validated();
+
+    final recovered = !schemaValid || malformedIntegrations.isNotEmpty;
+    final diagnostic = !schemaValid
+        ? 'Invalid or missing settings schemaVersion; disabled optional integrations safely'
+        : malformedIntegrations.isNotEmpty
+        ? 'Malformed integration preferences (${malformedIntegrations.join(', ')}); disabled affected integrations safely'
+        : null;
+
+    return AppSettingsParseResult(
+      settings: settings,
+      recoveredFromCorruption: recovered,
+      diagnostic: diagnostic,
+    );
   }
+
+  /// Parses JSON map with strict type/range validation and fail-closed
+  /// integration toggles.
+  static AppSettings fromJson(Map<String, dynamic> json) =>
+      parseJson(json).settings;
 
   static String? _cleanOptionalString(String? value) {
     if (value == null) return null;
@@ -436,4 +477,18 @@ class AppSettings {
         .where((s) => s.isNotEmpty)
         .toList();
   }
+}
+
+/// Structured result from [AppSettings.parseJson], flagging fail-closed
+/// recovery when schema version or integration fields are malformed.
+class AppSettingsParseResult {
+  const AppSettingsParseResult({
+    required this.settings,
+    this.recoveredFromCorruption = false,
+    this.diagnostic,
+  });
+
+  final AppSettings settings;
+  final bool recoveredFromCorruption;
+  final String? diagnostic;
 }

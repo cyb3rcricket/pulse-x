@@ -49,10 +49,11 @@ class FakeFileReader implements FileReader {
 }
 
 class FakeCommandRunner implements CommandRunner {
-  FakeCommandRunner(this.handler);
+  FakeCommandRunner(this.handler, {this.executableFinder});
 
   Future<CommandResult> Function(String executable, List<String> arguments)
   handler;
+  Future<String?> Function(String executable)? executableFinder;
 
   @override
   Future<CommandResult> run(
@@ -61,6 +62,14 @@ class FakeCommandRunner implements CommandRunner {
     Duration timeout = const Duration(seconds: 3),
   }) {
     return handler(executable, arguments);
+  }
+
+  @override
+  Future<String?> findExecutable(String executable) async {
+    if (executableFinder != null) {
+      return executableFinder!(executable);
+    }
+    return '/usr/bin/$executable';
   }
 }
 

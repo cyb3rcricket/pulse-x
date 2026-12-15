@@ -268,7 +268,8 @@ class _CountingOllama implements OllamaServiceProvider {
   _CountingOllama(this._fn);
   final OllamaStatusSample Function() _fn;
   @override
-  Future<OllamaStatusSample> sample() async => _fn();
+  Future<OllamaStatusSample> sample({bool Function()? isCancelled}) async =>
+      _fn();
   @override
   void dispose() {}
 }
@@ -277,7 +278,8 @@ class _CountingHermes implements HermesServiceProvider {
   _CountingHermes(this._fn);
   final HermesStatusSample Function() _fn;
   @override
-  Future<HermesStatusSample> sample() async => _fn();
+  Future<HermesStatusSample> sample({bool Function()? isCancelled}) async =>
+      _fn();
   @override
   void dispose() {}
 }
@@ -286,7 +288,8 @@ class _CountingTailscale implements TailscaleServiceProvider {
   _CountingTailscale(this._fn);
   final TailscaleStatusSample Function() _fn;
   @override
-  Future<TailscaleStatusSample> sample() async => _fn();
+  Future<TailscaleStatusSample> sample({bool Function()? isCancelled}) async =>
+      _fn();
   @override
   void dispose() {}
 }

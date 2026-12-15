@@ -2,19 +2,19 @@ import '../models/service_models.dart';
 
 /// Read-only provider interface for local Ollama runtime & model residency.
 abstract interface class OllamaServiceProvider {
-  Future<OllamaStatusSample> sample();
+  Future<OllamaStatusSample> sample({bool Function()? isCancelled});
   void dispose();
 }
 
 /// Read-only provider interface for local Hermes Agent / gateway status.
 abstract interface class HermesServiceProvider {
-  Future<HermesStatusSample> sample();
+  Future<HermesStatusSample> sample({bool Function()? isCancelled});
   void dispose();
 }
 
 /// Read-only provider interface for local Tailscale status.
 abstract interface class TailscaleServiceProvider {
-  Future<TailscaleStatusSample> sample();
+  Future<TailscaleStatusSample> sample({bool Function()? isCancelled});
   void dispose();
 }
 

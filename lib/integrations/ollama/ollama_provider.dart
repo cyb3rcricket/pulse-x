@@ -23,17 +23,28 @@ class LocalOllamaProvider implements OllamaServiceProvider {
   final Uri _baseUri;
   final Duration requestTimeout;
 
-  bool? _cliInstalledCache;
-
   @override
-  Future<OllamaStatusSample> sample() async {
+  Future<OllamaStatusSample> sample({bool Function()? isCancelled}) async {
     final now = _clock.now();
     final source = _baseUri.toString();
+
+    OllamaStatusSample cancelledSample() => OllamaStatusSample(
+      state: ServiceState.installedInactive,
+      installedModels: const <OllamaInstalledModel>[],
+      loadedModels: const <OllamaLoadedModel>[],
+      source: 'preferences',
+      observedAt: _clock.now(),
+      diagnostic: 'Disabled in preferences',
+    );
+
+    if (isCancelled?.call() == true) return cancelledSample();
 
     final psResponse = await _httpClient.getLoopback(
       _baseUri.resolve('/api/ps'),
       timeout: requestTimeout,
     );
+
+    if (isCancelled?.call() == true) return cancelledSample();
 
     if (psResponse.timedOut) {
       return OllamaStatusSample(
@@ -47,7 +58,9 @@ class LocalOllamaProvider implements OllamaServiceProvider {
     }
 
     if (psResponse.connectionRefused) {
+      if (isCancelled?.call() == true) return cancelledSample();
       final installed = await _isOllamaCliInstalled();
+      if (isCancelled?.call() == true) return cancelledSample();
       return OllamaStatusSample(
         state: installed ? ServiceState.stopped : ServiceState.notInstalled,
         installedModels: const <OllamaInstalledModel>[],
@@ -73,6 +86,8 @@ class LocalOllamaProvider implements OllamaServiceProvider {
       );
     }
 
+    if (isCancelled?.call() == true) return cancelledSample();
+
     // Query /api/tags and /api/version concurrently (both read-only, short timeout).
     final results = await Future.wait<LocalHttpResponse>(
       <Future<LocalHttpResponse>>[
@@ -87,27 +102,45 @@ class LocalOllamaProvider implements OllamaServiceProvider {
       ],
     );
 
+    if (isCancelled?.call() == true) return cancelledSample();
+
     final tagsResponse = results[0];
     final versionResponse = results[1];
 
-    final installedModels = tagsResponse.isOk
-        ? (parseOllamaTagsJson(tagsResponse.body) ??
-              const <OllamaInstalledModel>[])
-        : const <OllamaInstalledModel>[];
+    OllamaParsedList<OllamaInstalledModel>? parsedTags;
+    String? inventoryDiagnostic;
+    if (!tagsResponse.isOk) {
+      inventoryDiagnostic = tagsResponse.timedOut
+          ? 'Installed model inventory timed out'
+          : (tagsResponse.errorMessage ??
+                'Ollama /api/tags returned HTTP ${tagsResponse.statusCode}');
+    } else {
+      parsedTags = parseOllamaTagsDetailed(tagsResponse.body);
+      if (parsedTags == null) {
+        inventoryDiagnostic = 'Malformed JSON from Ollama /api/tags';
+      }
+    }
+
+    final inventoryAvailable = parsedTags != null;
+    final installedModels = parsedTags?.items ?? const <OllamaInstalledModel>[];
+    final skippedInstalled = parsedTags?.skippedInvalidCount ?? 0;
 
     final installedByName = <String, OllamaInstalledModel>{
       for (final m in installedModels) m.name: m,
     };
 
-    final loadedModels = parseOllamaPsJson(
+    final parsedPs = parseOllamaPsDetailed(
       psResponse.body,
       installedByName: installedByName,
     );
-    if (loadedModels == null) {
+    if (parsedPs == null) {
       return OllamaStatusSample(
         state: ServiceState.unavailable,
         installedModels: installedModels,
         loadedModels: const <OllamaLoadedModel>[],
+        inventoryAvailable: inventoryAvailable,
+        inventoryDiagnostic: inventoryDiagnostic,
+        skippedInvalidInstalledCount: skippedInstalled,
         source: source,
         observedAt: now,
         diagnostic: 'Malformed JSON from Ollama /api/ps',
@@ -122,24 +155,21 @@ class LocalOllamaProvider implements OllamaServiceProvider {
       state: ServiceState.running,
       version: version,
       installedModels: installedModels,
-      loadedModels: loadedModels,
+      loadedModels: parsedPs.items,
+      inventoryAvailable: inventoryAvailable,
+      inventoryDiagnostic: inventoryDiagnostic,
+      skippedInvalidInstalledCount: skippedInstalled,
+      skippedInvalidLoadedCount: parsedPs.skippedInvalidCount,
       source: source,
       observedAt: now,
     );
   }
 
   Future<bool> _isOllamaCliInstalled() async {
-    if (_cliInstalledCache != null) return _cliInstalledCache!;
-    final result = await _commandRunner.run('ollama', const <String>[
-      '--version',
-    ], timeout: const Duration(seconds: 2));
-    if (result.executableNotFound) {
-      _cliInstalledCache = false;
-      return false;
-    }
-    // If binary exists (even if daemon is stopped, `ollama --version` runs).
-    _cliInstalledCache = !result.executableNotFound;
-    return _cliInstalledCache!;
+    // Non-executing presence check: never spawns `ollama --version`, which
+    // would read OLLAMA_HOST and potentially issue outbound HTTP requests.
+    final resolved = await _commandRunner.findExecutable('ollama');
+    return resolved != null;
   }
 
   @override

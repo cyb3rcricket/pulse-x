@@ -15,15 +15,14 @@ Versions below are planning labels, not published releases. Complete a gate befo
 | M9 | 1.2 | macOS telemetry provider and runner | Native macOS build/test, Apple Silicon/Intel scope declared, permission and packaging checks |
 | Later | 2.x | Additional skins, advanced read-only process and historical tools | New scope and acceptance criteria agreed separately |
 
-## Current milestone: M1
+## Current milestone: M7 (`1.0.0-beta.1` — remediation review pending)
 
-1. Inspect existing files and tools; do not overwrite user documentation when scaffolding.
-2. Verify Flutter/Dart SDK and Linux desktop build dependencies. Record missing requirements; request approval before system package installation.
-3. Initialize a Flutter project with Linux runner and maintainable package name `pulse_x` (display name Pulse X). Preserve other platform support in the architecture; generate their runners when useful, not as proof of support.
-4. Create typed measurement/status models, Linux provider interfaces, fake readers/clock for testing and the first real collectors.
-5. Display true CPU/RAM/storage/uptime in a small functional app, using safe normal window behavior on GNOME Wayland.
-6. Run format, static analysis, unit/widget tests and manual Linux verification; document actual results.
-7. Update DEVELOPMENT-STATUS and affected evidence documents; stop at M1 gate for review.
+M1–M6 are approved. Milestone 7 (`1.0.0-beta.1` Linux release preparation) remains **open** pending final review:
+
+1. Pre-release engineering and security audit remediation implemented and verified locally (runtime local-only transport, opt-out enforcement, bounded subprocesses, serialized atomic settings, telemetry/UI/native fixes, deterministic zero-leak packaging, and AppStream validation).
+2. **Remaining M7 gate items before publication:**
+   - Clean-environment `.deb` installation, menu launch, upgrade, and removal verification on claimed Linux targets.
+   - Do not publish artifacts or start M8 (Windows) / M9 (macOS) until the M7 gate is explicitly approved.
 
 ## Scope control
 

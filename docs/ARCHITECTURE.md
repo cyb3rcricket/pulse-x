@@ -52,6 +52,8 @@ The layout is a proposal, not generated source. Use conventional Flutter desktop
 
 Use typed interfaces for CPU, memory, GPU, storage, network, system information and optional services (split by responsibility, not one giant class). Expose capability detection and async sample methods, plus disposal where needed. A platform factory selects implementations at startup. Unimplemented platforms return unsupported explicitly, never Linux fallback data.
 
+> **Portability note (`M8`/`M9`):** Before beginning Windows or macOS ports, update `ServiceProviderFactory` (`lib/core/providers/service_provider_factory.dart`) to dispatch optional service adapters by OS/capability at the composition root (matching `TelemetryProviderFactory`) so non-Linux platforms do not inherit Linux `systemctl` or POSIX path assumptions.
+
 Each measurement should include a typed value or null, unit, source/capability, observation time, status, and optional diagnostic reason. Suggested status vocabulary: valid, warmingUp, unsupported, unavailable, stale, error. Keep last known value only with a visible stale indication and age. Service state is distinct (running/available, stopped, disconnected, unknown, unavailable); do not infer one from another.
 
 Normalize percentages to 0–100, rates to bytes/second, capacity to bytes, temperatures to Celsius, frequencies to Hz, uptime to duration. Convert to human-readable units at presentation; use monotonic elapsed time for deltas and wall time only for display. Store per-interface/per-device counter history keyed by stable identifiers; reset baselines after hotplug or counter reset.

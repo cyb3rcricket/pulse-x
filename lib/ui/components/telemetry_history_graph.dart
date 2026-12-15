@@ -12,6 +12,8 @@ class TelemetryHistoryGraph extends StatelessWidget {
     super.key,
     required this.samples,
     this.maxSamples = 60,
+    this.windowDuration,
+    this.windowEnd,
     this.height = 76,
     this.showAxisLabels = true,
     this.emptyLabel,
@@ -19,6 +21,8 @@ class TelemetryHistoryGraph extends StatelessWidget {
 
   final List<Measurement<double>> samples;
   final int maxSamples;
+  final Duration? windowDuration;
+  final DateTime? windowEnd;
   final double height;
   final bool showAxisLabels;
   final String? emptyLabel;
@@ -45,22 +49,21 @@ class TelemetryHistoryGraph extends StatelessWidget {
               if (showAxisLabels) ...<Widget>[
                 SizedBox(
                   width: 30,
+                  height: height,
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerRight,
-                    child: SizedBox(
-                      height: height,
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: const <Widget>[
-                          Text('100%', style: ReactorGreenTypography.axisLabel),
-                          Text('75%', style: ReactorGreenTypography.axisLabel),
-                          Text('50%', style: ReactorGreenTypography.axisLabel),
-                          Text('25%', style: ReactorGreenTypography.axisLabel),
-                          Text('0%', style: ReactorGreenTypography.axisLabel),
-                        ],
-                      ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: const <Widget>[
+                        Text('100%', style: ReactorGreenTypography.axisLabel),
+                        Text('75%', style: ReactorGreenTypography.axisLabel),
+                        Text('50%', style: ReactorGreenTypography.axisLabel),
+                        Text('25%', style: ReactorGreenTypography.axisLabel),
+                        Text('0%', style: ReactorGreenTypography.axisLabel),
+                      ],
                     ),
                   ),
                 ),
@@ -74,6 +77,8 @@ class TelemetryHistoryGraph extends StatelessWidget {
                       painter: _HistoryGraphPainter(
                         samples: samples,
                         maxSamples: maxSamples,
+                        windowDuration: windowDuration,
+                        windowEnd: windowEnd,
                       ),
                     ),
                     if (emptyLabel != null && !samples.any((m) => m.hasValue))
@@ -104,10 +109,17 @@ class TelemetryHistoryGraph extends StatelessWidget {
 }
 
 class _HistoryGraphPainter extends CustomPainter {
-  const _HistoryGraphPainter({required this.samples, required this.maxSamples});
+  const _HistoryGraphPainter({
+    required this.samples,
+    required this.maxSamples,
+    this.windowDuration,
+    this.windowEnd,
+  });
 
   final List<Measurement<double>> samples;
   final int maxSamples;
+  final Duration? windowDuration;
+  final DateTime? windowEnd;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -132,10 +144,21 @@ class _HistoryGraphPainter extends CustomPainter {
     }
 
     // Plot contiguous valid/stale runs; break path cleanly on invalid gaps.
-    if (samples.isNotEmpty && maxSamples > 1) {
-      final count = samples.length;
-      final stepX = size.width / (maxSamples - 1);
-      final startSlot = maxSamples - count;
+    // When [windowDuration] is provided, position points strictly by timestamp
+    // within `[end - windowDuration, end]` so graph scale matches duration
+    // regardless of polling interval.
+    if (samples.isNotEmpty) {
+      final useTimeScale =
+          windowDuration != null && windowDuration!.inMilliseconds > 0;
+      final effectiveSlots = maxSamples > samples.length
+          ? maxSamples
+          : samples.length;
+      final stepX = effectiveSlots > 1
+          ? size.width / (effectiveSlots - 1)
+          : size.width;
+      final startSlot = effectiveSlots - samples.length;
+      final effectiveEnd = windowEnd ?? samples.last.observedAt;
+      final windowMs = windowDuration?.inMilliseconds ?? 0;
 
       final linePaint = Paint()
         ..color = ReactorGreenPalette.reactor
@@ -191,14 +214,25 @@ class _HistoryGraphPainter extends CustomPainter {
         runPoints = <Offset>[];
       }
 
-      for (var i = 0; i < count; i++) {
+      for (var i = 0; i < samples.length; i++) {
         final m = samples[i];
         if (!m.hasValue || !m.value!.isFinite) {
           flushRun();
           continue;
         }
+        final double x;
+        if (useTimeScale) {
+          final ageMs = effectiveEnd.difference(m.observedAt).inMilliseconds;
+          if (ageMs > windowMs) {
+            flushRun();
+            continue;
+          }
+          final fraction = (1.0 - (ageMs / windowMs)).clamp(0.0, 1.0);
+          x = fraction * size.width;
+        } else {
+          x = (startSlot + i) * stepX;
+        }
         final clamped = m.value!.clamp(0.0, 100.0);
-        final x = (startSlot + i) * stepX;
         final y = size.height - (clamped / 100.0) * (size.height - 4) - 2;
         runPoints.add(Offset(x, y));
       }
@@ -218,6 +252,8 @@ class _HistoryGraphPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _HistoryGraphPainter oldDelegate) {
     return oldDelegate.samples != samples ||
-        oldDelegate.maxSamples != maxSamples;
+        oldDelegate.maxSamples != maxSamples ||
+        oldDelegate.windowDuration != windowDuration ||
+        oldDelegate.windowEnd != windowEnd;
   }
 }

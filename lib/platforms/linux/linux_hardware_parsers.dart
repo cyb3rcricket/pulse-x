@@ -213,10 +213,12 @@ List<GpuDeviceSample> parseNvidiaSmiCsv(
     final vramUsedMiB = double.tryParse(cols[4]);
     final vramTotalMiB = double.tryParse(cols[5]);
 
-    final int? vramUsed = vramUsedMiB != null && vramUsedMiB >= 0
+    final int? vramUsed =
+        vramUsedMiB != null && vramUsedMiB.isFinite && vramUsedMiB >= 0
         ? (vramUsedMiB * 1024 * 1024).round()
         : null;
-    final int? vramTotal = vramTotalMiB != null && vramTotalMiB > 0
+    final int? vramTotal =
+        vramTotalMiB != null && vramTotalMiB.isFinite && vramTotalMiB > 0
         ? (vramTotalMiB * 1024 * 1024).round()
         : null;
     final double? vramPct = (vramUsed != null && vramTotal != null)

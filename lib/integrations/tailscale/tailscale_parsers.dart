@@ -2,15 +2,16 @@ import 'dart:convert';
 
 import '../../core/models/service_models.dart';
 
-/// Privacy-safe parser for `tailscale status --json`.
+/// Privacy-safe parser for `tailscale status --json --peers=false`.
 ///
 /// Strictly allowlists non-sensitive fields (`BackendState`, `Version`,
-/// `Self.Online`, `Self.OS`, `Health.length`). Intentionally ignores all IP
-/// addresses, account IDs, tailnet/DNS names, keys, and peer details.
+/// `Self.Online`, `Self.OS`, `Health.length`) and bounds retained string
+/// lengths. Discards any IP addresses, account IDs, tailnet/DNS names, keys,
+/// and peer details present in the transient JSON payload.
 TailscaleStatusSample? parseTailscaleStatusJson(
   String rawJson, {
   required DateTime observedAt,
-  String source = 'tailscale status --json',
+  String source = 'tailscale status --json --peers=false',
 }) {
   try {
     final decoded = jsonDecode(rawJson);
@@ -18,13 +19,17 @@ TailscaleStatusSample? parseTailscaleStatusJson(
 
     final rawBackend = decoded['BackendState'];
     if (rawBackend is! String || rawBackend.trim().isEmpty) return null;
-    final backendState = rawBackend.trim();
+    final backendState = _sanitizeBounded(rawBackend, maxLength: 40);
+    if (backendState == null) return null;
 
     String? version;
     final rawVersion = decoded['Version'];
     if (rawVersion is String && rawVersion.trim().isNotEmpty) {
       // Keep clean semver prefix without commit hashes if present.
-      version = rawVersion.trim().split('-').first;
+      version = _sanitizeBounded(
+        rawVersion.trim().split('-').first,
+        maxLength: 32,
+      );
     }
 
     bool? selfOnline;
@@ -36,7 +41,7 @@ TailscaleStatusSample? parseTailscaleStatusJson(
       }
       if (rawSelf['OS'] is String &&
           (rawSelf['OS'] as String).trim().isNotEmpty) {
-        localOs = (rawSelf['OS'] as String).trim();
+        localOs = _sanitizeBounded(rawSelf['OS'] as String, maxLength: 32);
       }
     }
 
@@ -51,16 +56,23 @@ TailscaleStatusSample? parseTailscaleStatusJson(
     final String? diagnostic;
 
     if (lower == 'running') {
-      if (selfOnline == false) {
+      if (selfOnline == true) {
+        state = ServiceState.connected;
+        diagnostic = null;
+      } else if (selfOnline == false) {
         state = ServiceState.disconnected;
         diagnostic = 'Daemon running; node offline';
       } else {
-        state = ServiceState.connected;
-        diagnostic = null;
+        state = ServiceState.unknown;
+        diagnostic = 'Daemon running; online status unavailable';
       }
+    } else if (lower == 'needslogin') {
+      state = ServiceState.disconnected;
+      diagnostic = 'Authentication required (NeedsLogin)';
+    } else if (lower == 'needsmachineauth') {
+      state = ServiceState.disconnected;
+      diagnostic = 'Machine approval required (NeedsMachineAuth)';
     } else if (lower == 'stopped' ||
-        lower == 'needslogin' ||
-        lower == 'needsmachineauth' ||
         lower == 'starting' ||
         lower == 'nostate') {
       state = ServiceState.disconnected;
@@ -139,4 +151,11 @@ TailscaleStatusSample classifyTailscaleCommandFailure({
     observedAt: observedAt,
     diagnostic: 'Tailscale status query failed',
   );
+}
+
+String? _sanitizeBounded(String raw, {required int maxLength}) {
+  final cleaned = raw.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '').trim();
+  if (cleaned.isEmpty) return null;
+  if (cleaned.length <= maxLength) return cleaned;
+  return cleaned.substring(0, maxLength);
 }

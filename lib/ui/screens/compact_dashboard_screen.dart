@@ -156,6 +156,7 @@ class CompactDashboardScreen extends StatelessWidget {
     TelemetrySnapshot snapshot,
   ) {
     final tiles = <({int flex, Widget widget})>[];
+    final historyWindow = Duration(seconds: settings.historyDurationSec);
 
     if (settings.compactShowCpu) {
       tiles.add((
@@ -166,6 +167,8 @@ class CompactDashboardScreen extends StatelessWidget {
           percent: snapshot.cpu.utilization.value,
           status: snapshot.cpu.utilization.status,
           history: snapshot.cpuHistory,
+          windowDuration: historyWindow,
+          windowEnd: snapshot.capturedAt,
           showGraph: settings.showHistoryGraphs,
         ),
       ));
@@ -180,6 +183,8 @@ class CompactDashboardScreen extends StatelessWidget {
           percent: snapshot.memory.usedPercent.value,
           status: snapshot.memory.status,
           history: snapshot.memoryHistory,
+          windowDuration: historyWindow,
+          windowEnd: snapshot.capturedAt,
           showGraph: settings.showHistoryGraphs,
         ),
       ));
@@ -252,6 +257,8 @@ class _CompactMeterTile extends StatelessWidget {
     required this.percent,
     required this.status,
     required this.history,
+    required this.windowDuration,
+    required this.windowEnd,
     required this.showGraph,
   });
 
@@ -260,6 +267,8 @@ class _CompactMeterTile extends StatelessWidget {
   final double? percent;
   final MetricStatus status;
   final List<Measurement<double>> history;
+  final Duration windowDuration;
+  final DateTime windowEnd;
   final bool showGraph;
 
   @override
@@ -302,6 +311,8 @@ class _CompactMeterTile extends StatelessWidget {
                   width: 50,
                   child: TelemetryHistoryGraph(
                     samples: history,
+                    windowDuration: windowDuration,
+                    windowEnd: windowEnd,
                     height: 30,
                     showAxisLabels: false,
                   ),
@@ -568,27 +579,36 @@ class _CompactNeuralTile extends StatelessWidget {
                 size: 13,
               ),
               const SizedBox(width: 6),
-              const Text(
-                'Ollama',
-                style: TextStyle(
-                  color: ReactorGreenPalette.textBright,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const Text(' | ', style: TextStyle(color: Color(0xFF455445))),
               Expanded(
-                child: Text(
-                  ollamaStateText,
+                child: Text.rich(
+                  TextSpan(
+                    children: <InlineSpan>[
+                      const TextSpan(
+                        text: 'Ollama',
+                        style: TextStyle(
+                          color: ReactorGreenPalette.textBright,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const TextSpan(
+                        text: ' | ',
+                        style: TextStyle(color: Color(0xFF455445)),
+                      ),
+                      TextSpan(
+                        text: ollamaStateText,
+                        style: TextStyle(
+                          color: ollama.state == ServiceState.running
+                              ? ReactorGreenPalette.reactor
+                              : ReactorGreenPalette.muted,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: ollama.state == ServiceState.running
-                        ? ReactorGreenPalette.reactor
-                        : ReactorGreenPalette.muted,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w800,
-                  ),
                 ),
               ),
             ],
@@ -603,26 +623,35 @@ class _CompactNeuralTile extends StatelessWidget {
                 size: 13,
               ),
               const SizedBox(width: 6),
-              const Text(
-                'Model',
-                style: TextStyle(
-                  color: ReactorGreenPalette.textBright,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const Text(' | ', style: TextStyle(color: Color(0xFF455445))),
               Expanded(
-                child: Text(
-                  modelText,
+                child: Text.rich(
+                  TextSpan(
+                    children: <InlineSpan>[
+                      const TextSpan(
+                        text: 'Model',
+                        style: TextStyle(
+                          color: ReactorGreenPalette.textBright,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const TextSpan(
+                        text: ' | ',
+                        style: TextStyle(color: Color(0xFF455445)),
+                      ),
+                      TextSpan(
+                        text: modelText,
+                        style: ReactorGreenTypography.mutedNote.copyWith(
+                          color: ollama.loadedModels.isNotEmpty
+                              ? ReactorGreenPalette.textBright
+                              : ReactorGreenPalette.muted,
+                          fontSize: 10.5,
+                        ),
+                      ),
+                    ],
+                  ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: ReactorGreenTypography.mutedNote.copyWith(
-                    color: ollama.loadedModels.isNotEmpty
-                        ? ReactorGreenPalette.textBright
-                        : ReactorGreenPalette.muted,
-                    fontSize: 10.5,
-                  ),
                 ),
               ),
             ],

@@ -3,10 +3,12 @@ import '../../core/providers/io_abstractions.dart';
 import '../../core/providers/service_providers.dart';
 import 'tailscale_parsers.dart';
 
-/// Read-only local Tailscale status provider using `tailscale status --json`.
+/// Read-only local Tailscale status provider using
+/// `tailscale status --json --peers=false`.
 ///
-/// Never changes VPN configuration, never initiates external connectivity
-/// checks, and redacts IPs, account identifiers, and peer details by default.
+/// Never changes VPN configuration, suppresses peer inventory collection at
+/// the CLI boundary, never initiates external connectivity checks, and
+/// discards IP addresses, account identifiers, and hostnames.
 class LocalTailscaleProvider implements TailscaleServiceProvider {
   LocalTailscaleProvider({
     required this._commandRunner,
@@ -14,20 +16,41 @@ class LocalTailscaleProvider implements TailscaleServiceProvider {
     this.commandTimeout = const Duration(seconds: 3),
   });
 
-  static const String _source = 'tailscale status --json';
+  static const String _source = 'tailscale status --json --peers=false';
 
   final CommandRunner _commandRunner;
   final Clock _clock;
   final Duration commandTimeout;
 
   @override
-  Future<TailscaleStatusSample> sample() async {
+  Future<TailscaleStatusSample> sample({bool Function()? isCancelled}) async {
     final now = _clock.now();
+
+    if (isCancelled?.call() == true) {
+      return TailscaleStatusSample(
+        state: ServiceState.installedInactive,
+        daemonAvailable: false,
+        source: 'preferences',
+        observedAt: now,
+        diagnostic: 'Disabled in preferences',
+      );
+    }
 
     final result = await _commandRunner.run('tailscale', const <String>[
       'status',
       '--json',
+      '--peers=false',
     ], timeout: commandTimeout);
+
+    if (isCancelled?.call() == true) {
+      return TailscaleStatusSample(
+        state: ServiceState.installedInactive,
+        daemonAvailable: false,
+        source: 'preferences',
+        observedAt: _clock.now(),
+        diagnostic: 'Disabled in preferences',
+      );
+    }
 
     if (result.executableNotFound) {
       return TailscaleStatusSample(

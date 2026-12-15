@@ -81,7 +81,12 @@ SwapFree:              0 kB
         );
         addTearDown(coordinator.dispose);
 
-        await tester.pumpWidget(PulseXApp(coordinator: coordinator));
+        await tester.pumpWidget(
+          PulseXApp(
+            coordinator: coordinator,
+            settingsStore: MemorySettingsStore(),
+          ),
+        );
         await tester.pumpAndSettle();
 
         // Custom Reactor Green components present
@@ -212,7 +217,12 @@ SwapFree:              0 kB
         );
         addTearDown(coordinator.dispose);
 
-        await tester.pumpWidget(PulseXApp(coordinator: coordinator));
+        await tester.pumpWidget(
+          PulseXApp(
+            coordinator: coordinator,
+            settingsStore: MemorySettingsStore(),
+          ),
+        );
         await tester.pumpAndSettle();
 
         expect(find.text('ONLINE'), findsOneWidget);
@@ -256,7 +266,10 @@ SwapFree:              0 kB
         await tester.pumpWidget(
           MediaQuery(
             data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
-            child: PulseXApp(coordinator: coordinator),
+            child: PulseXApp(
+              coordinator: coordinator,
+              settingsStore: MemorySettingsStore(),
+            ),
           ),
         );
         await tester.pumpAndSettle();
@@ -439,7 +452,8 @@ class _StaticOllamaProvider implements OllamaServiceProvider {
   final OllamaStatusSample _sample;
 
   @override
-  Future<OllamaStatusSample> sample() async => _sample;
+  Future<OllamaStatusSample> sample({bool Function()? isCancelled}) async =>
+      _sample;
 
   @override
   void dispose() {}
@@ -450,7 +464,8 @@ class _StaticHermesProvider implements HermesServiceProvider {
   final HermesStatusSample _sample;
 
   @override
-  Future<HermesStatusSample> sample() async => _sample;
+  Future<HermesStatusSample> sample({bool Function()? isCancelled}) async =>
+      _sample;
 
   @override
   void dispose() {}
@@ -461,7 +476,8 @@ class _StaticTailscaleProvider implements TailscaleServiceProvider {
   final TailscaleStatusSample _sample;
 
   @override
-  Future<TailscaleStatusSample> sample() async => _sample;
+  Future<TailscaleStatusSample> sample({bool Function()? isCancelled}) async =>
+      _sample;
 
   @override
   void dispose() {}

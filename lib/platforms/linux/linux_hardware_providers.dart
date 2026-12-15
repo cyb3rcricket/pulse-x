@@ -23,7 +23,8 @@ class LinuxGpuProvider implements GpuTelemetryProvider {
   final Clock _clock;
 
   final Map<String, String> _resolvedNames = <String, String>{};
-  bool _nvidiaSmiMissing = false;
+  Duration? _nvidiaSmiMissingSince;
+  static const Duration _nvidiaSmiRetryTtl = Duration(seconds: 60);
   String? _selectedDeviceId;
 
   @override
@@ -91,48 +92,115 @@ class LinuxGpuProvider implements GpuTelemetryProvider {
           ? int.tryParse(vramTotalText.trim())
           : null;
 
-      // Read first valid temperature from card's hwmon directory
+      // Read card PCI slot from uevent first for stable device identity across
+      // DRM card index renumbering / hotplug.
+      final uevent = await _fileReader.readAsStringIfExists(
+        '$deviceDir/uevent',
+      );
+      String? pciSlot;
+      if (uevent != null) {
+        for (final line in uevent.split('\n')) {
+          if (line.startsWith('PCI_SLOT_NAME=')) {
+            final slot = line.substring('PCI_SLOT_NAME='.length).trim();
+            if (slot.isNotEmpty) {
+              pciSlot = slot;
+            }
+            break;
+          }
+        }
+      }
+      final deviceId = pciSlot != null ? 'pci:$pciSlot' : 'drm:$cardId';
+
+      // Scan all tempN_input sensors in card hwmon directories, preferring
+      // edge / junction / gpu labeled readings over arbitrary first file.
       double? tempC;
       String? tempLabel;
       final hwmonDirs = await _fileReader.listDirectory('$deviceDir/hwmon');
+      final tempInputPattern = RegExp(r'/temp(\d+)_input$');
       for (final hDir in hwmonDirs) {
-        final rawTemp = await _fileReader.readAsStringIfExists(
-          '$hDir/temp1_input',
-        );
-        if (rawTemp != null) {
+        final entries = await _fileReader.listDirectory(hDir);
+        final tempFiles = <String>[
+          for (final entry in entries)
+            if (tempInputPattern.hasMatch(entry)) entry,
+        ];
+        // Backward compatibility with fixtures that omit directory listings of hwmonN.
+        if (tempFiles.isEmpty) {
+          tempFiles.add('$hDir/temp1_input');
+        }
+        double? fallbackTemp;
+        String? fallbackLabel;
+        for (final tempFile in tempFiles) {
+          final rawTemp = await _fileReader.readAsStringIfExists(tempFile);
+          if (rawTemp == null) continue;
           final milliC = int.tryParse(rawTemp.trim());
-          if (milliC != null && milliC > 0) {
+          if (milliC == null || milliC <= 0) continue;
+          final labelPath = tempFile.replaceFirst('_input', '_label');
+          final lbl = (await _fileReader.readAsStringIfExists(labelPath))
+              ?.trim();
+          final lblLower = lbl?.toLowerCase() ?? '';
+          if (lblLower == 'edge' ||
+              lblLower == 'junction' ||
+              lblLower == 'gpu' ||
+              lblLower == 'tctl') {
             tempC = milliC / 1000.0;
-            tempLabel = (await _fileReader.readAsStringIfExists(
-              '$hDir/temp1_label',
-            ))?.trim();
+            tempLabel = lbl;
             break;
           }
+          fallbackTemp ??= milliC / 1000.0;
+          fallbackLabel ??= lbl;
+        }
+        if (tempC != null) break;
+        if (fallbackTemp != null) {
+          tempC = fallbackTemp;
+          tempLabel = fallbackLabel;
+          break;
         }
       }
 
       final vendor = pciVendorName(vendorHex);
       final name = await _resolveCardName(
+        cacheKey: '$deviceId|${vendorHex ?? ''}|${deviceHex ?? ''}',
         cardId: cardId,
-        deviceDir: deviceDir,
+        pciSlot: pciSlot,
         vendor: vendor,
-        vendorHex: vendorHex,
         deviceHex: deviceHex,
       );
 
-      // Heuristic for integrated/APU vs discrete:
-      // Dedicated VRAM >= 1 GiB indicates discrete; carved-out <= 512 MiB UMA
-      // or explicit IGD/Vega APU name indicates integrated/shared memory.
+      // Classify integrated/APU vs discrete conservatively so ambiguous memory
+      // configurations are explicitly labeled as unclassified instead of guessed.
       final lowerName = name.toLowerCase();
-      final isIntegrated =
-          (vramTotal != null &&
-              vramTotal > 0 &&
-              vramTotal <= 768 * 1024 * 1024) ||
+      final explicitlyIntegrated =
           lowerName.contains('cezanne') ||
           lowerName.contains('renoir') ||
           lowerName.contains('raphael') ||
+          lowerName.contains('phoenix') ||
+          lowerName.contains('rembrandt') ||
+          lowerName.contains('picasso') ||
+          lowerName.contains('raven') ||
+          lowerName.contains('vega series') ||
           lowerName.contains('uhd graphics') ||
+          lowerName.contains('hd graphics') ||
           lowerName.contains('iris');
+      final explicitlyDiscrete =
+          !explicitlyIntegrated &&
+          (lowerName.contains('radeon rx') ||
+              lowerName.contains('radeon pro') ||
+              lowerName.contains('geforce') ||
+              lowerName.contains('rtx') ||
+              lowerName.contains('gtx') ||
+              lowerName.contains('quadro') ||
+              lowerName.contains('arc a') ||
+              (vramTotal != null && vramTotal >= 1024 * 1024 * 1024));
+
+      final isIntegrated = explicitlyIntegrated;
+      final String vramLabel;
+      if (explicitlyIntegrated) {
+        vramLabel = 'Shared / UMA';
+      } else if (explicitlyDiscrete) {
+        vramLabel = 'Dedicated VRAM';
+      } else {
+        vramLabel = 'GPU Memory (unclassified)';
+      }
 
       final double? vramPct =
           (vramUsed != null && vramTotal != null && vramTotal > 0)
@@ -145,7 +213,7 @@ class LinuxGpuProvider implements GpuTelemetryProvider {
 
       devices.add(
         GpuDeviceSample(
-          id: 'drm:$cardId',
+          id: deviceId,
           name: name,
           vendor: vendor,
           driver: driver,
@@ -179,7 +247,7 @@ class LinuxGpuProvider implements GpuTelemetryProvider {
           vramUsedBytes: vramUsed,
           vramTotalBytes: vramTotal,
           vramPercent: vramPct,
-          vramLabel: isIntegrated ? 'Shared / UMA' : 'Dedicated VRAM',
+          vramLabel: vramLabel,
           source: source,
           observedAt: now,
           status: hasAnyMetric ? MetricStatus.valid : MetricStatus.unavailable,
@@ -188,21 +256,27 @@ class LinuxGpuProvider implements GpuTelemetryProvider {
       );
     }
 
-    // Query nvidia-smi if an NVIDIA card was seen (or no DRM cards found)
-    if ((sawNvidiaVendor || devices.isEmpty) && !_nvidiaSmiMissing) {
+    // Query nvidia-smi if an NVIDIA card was seen (or no DRM cards found),
+    // re-probing after TTL if previously missing so hot-installed drivers work.
+    final monoNow = _clock.monotonicElapsed();
+    final nvidiaSmiDue =
+        _nvidiaSmiMissingSince == null ||
+        (monoNow - _nvidiaSmiMissingSince!) >= _nvidiaSmiRetryTtl;
+    if ((sawNvidiaVendor || devices.isEmpty) && nvidiaSmiDue) {
       final smi = await _commandRunner.run('nvidia-smi', const <String>[
         '--query-gpu=index,name,utilization.gpu,temperature.gpu,memory.used,memory.total',
         '--format=csv,noheader,nounits',
       ], timeout: const Duration(seconds: 2));
       if (smi.isSuccess && smi.stdout.trim().isNotEmpty) {
+        _nvidiaSmiMissingSince = null;
         final nvDevices = parseNvidiaSmiCsv(smi.stdout, observedAt: now);
         if (nvDevices.isNotEmpty) {
           // Replace bare DRM NVIDIA stubs with richer nvidia-smi telemetry.
           devices.removeWhere((d) => d.vendor == 'NVIDIA');
           devices.addAll(nvDevices);
         }
-      } else if (!smi.timedOut && smi.exitCode == -1) {
-        _nvidiaSmiMissing = true;
+      } else if (smi.executableNotFound) {
+        _nvidiaSmiMissingSince = monoNow;
       }
     }
 
@@ -245,32 +319,23 @@ class LinuxGpuProvider implements GpuTelemetryProvider {
   }
 
   Future<String> _resolveCardName({
+    required String cacheKey,
     required String cardId,
-    required String deviceDir,
+    required String? pciSlot,
     required String vendor,
-    required String? vendorHex,
     required String? deviceHex,
   }) async {
-    final cached = _resolvedNames[cardId];
+    final cached = _resolvedNames[cacheKey];
     if (cached != null) return cached;
 
     String? resolved;
-    final uevent = await _fileReader.readAsStringIfExists('$deviceDir/uevent');
-    if (uevent != null) {
-      for (final line in uevent.split('\n')) {
-        if (line.startsWith('PCI_SLOT_NAME=')) {
-          final slot = line.substring('PCI_SLOT_NAME='.length).trim();
-          if (slot.isNotEmpty) {
-            final res = await _commandRunner.run('lspci', <String>[
-              '-s',
-              slot,
-            ], timeout: const Duration(seconds: 2));
-            if (res.isSuccess) {
-              resolved = parseLspciGpuName(res.stdout);
-            }
-          }
-          break;
-        }
+    if (pciSlot != null && pciSlot.isNotEmpty) {
+      final res = await _commandRunner.run('lspci', <String>[
+        '-s',
+        pciSlot,
+      ], timeout: const Duration(seconds: 2));
+      if (res.isSuccess) {
+        resolved = parseLspciGpuName(res.stdout);
       }
     }
 
@@ -278,7 +343,7 @@ class LinuxGpuProvider implements GpuTelemetryProvider {
         ? '$vendor GPU ($deviceHex)'
         : '$vendor GPU ($cardId)';
     final finalName = resolved ?? fallback;
-    _resolvedNames[cardId] = finalName;
+    _resolvedNames[cacheKey] = finalName;
     return finalName;
   }
 
@@ -294,6 +359,7 @@ class LinuxNetworkProvider implements NetworkTelemetryProvider {
   LinuxNetworkProvider({required this._fileReader, required this._clock});
 
   static const String _netDevPath = '/proc/net/dev';
+  static const String _netRoutePath = '/proc/net/route';
 
   final FileReader _fileReader;
   final Clock _clock;
@@ -302,6 +368,7 @@ class LinuxNetworkProvider implements NetworkTelemetryProvider {
   String? _baselineInterface;
   NetDevCounters? _previousCounters;
   Duration? _previousMonotonic;
+  final Map<String, int> _previousTotalsByInterface = <String, int>{};
 
   @override
   bool get isSupported => true;
@@ -368,8 +435,20 @@ class LinuxNetworkProvider implements NetworkTelemetryProvider {
       );
     }
 
-    final activeIface = await _chooseInterface(available, parsed);
+    final selection = await _chooseInterface(available, parsed);
+    final activeIface = selection.interfaceName;
+    final linkDown = selection.linkDown;
     final current = parsed[activeIface]!;
+
+    // Update per-interface lifetime totals snapshot for delta-aware selection.
+    _previousTotalsByInterface
+      ..clear()
+      ..addEntries(
+        parsed.entries.map(
+          (e) =>
+              MapEntry<String, int>(e.key, e.value.rxBytes + e.value.txBytes),
+        ),
+      );
 
     // Reset baseline if interface changed or no prior sample exists.
     if (_baselineInterface != activeIface ||
@@ -385,7 +464,9 @@ class LinuxNetworkProvider implements NetworkTelemetryProvider {
           unit: 'B/s',
           source: '$_netDevPath ($activeIface)',
           observedAt: now,
-          diagnostic: 'Baseline captured for $activeIface',
+          diagnostic: linkDown
+              ? 'Link down ($activeIface)'
+              : 'Baseline captured for $activeIface',
         ),
         txBytesPerSec: Measurement<double>.warmingUp(
           unit: 'B/s',
@@ -395,7 +476,9 @@ class LinuxNetworkProvider implements NetworkTelemetryProvider {
         source: '$_netDevPath ($activeIface)',
         observedAt: now,
         status: MetricStatus.warmingUp,
-        diagnostic: 'Baseline captured for $activeIface',
+        diagnostic: linkDown
+            ? 'Link down ($activeIface)'
+            : 'Baseline captured for $activeIface',
       );
     }
 
@@ -454,18 +537,38 @@ class LinuxNetworkProvider implements NetworkTelemetryProvider {
       source: '$_netDevPath ($activeIface)',
       observedAt: now,
       status: MetricStatus.valid,
+      diagnostic: linkDown ? 'Link down ($activeIface)' : null,
     );
   }
 
-  Future<String> _chooseInterface(
+  Future<String?> _findDefaultRouteInterface(Set<String> allowed) async {
+    final routeRaw = await _fileReader.readAsStringIfExists(_netRoutePath);
+    if (routeRaw == null) return null;
+    String? bestIface;
+    int? bestMetric;
+    for (final line in routeRaw.split('\n').skip(1)) {
+      final cols = line.trim().split(RegExp(r'\s+'));
+      if (cols.length < 7) continue;
+      final iface = cols[0];
+      if (!allowed.contains(iface)) continue;
+      final dest = cols[1];
+      final flags = int.tryParse(cols[3], radix: 16) ?? 0;
+      final metric = int.tryParse(cols[6]) ?? 0;
+      // Default route has Destination 00000000 and RTF_UP (0x1).
+      if (dest == '00000000' && (flags & 0x1) != 0) {
+        if (bestMetric == null || metric < bestMetric) {
+          bestMetric = metric;
+          bestIface = iface;
+        }
+      }
+    }
+    return bestIface;
+  }
+
+  Future<({String interfaceName, bool linkDown})> _chooseInterface(
     List<String> available,
     Map<String, NetDevCounters> parsed,
   ) async {
-    if (_selectedInterface != null && parsed.containsKey(_selectedInterface)) {
-      return _selectedInterface!;
-    }
-
-    // Prefer an interface whose operstate is 'up', then highest traffic.
     final upInterfaces = <String>[];
     for (final iface in available) {
       final state = (await _fileReader.readAsStringIfExists(
@@ -475,14 +578,45 @@ class LinuxNetworkProvider implements NetworkTelemetryProvider {
         upInterfaces.add(iface);
       }
     }
+    final upSet = upInterfaces.toSet();
 
-    final candidates = upInterfaces.isNotEmpty ? upInterfaces : available;
+    if (_selectedInterface != null && parsed.containsKey(_selectedInterface)) {
+      return (
+        interfaceName: _selectedInterface!,
+        linkDown:
+            upInterfaces.isNotEmpty && !upSet.contains(_selectedInterface),
+      );
+    }
+
+    // 1. When multiple UP interfaces exist, prefer the one holding the IPv4
+    //    default route.
+    if (upSet.length > 1) {
+      final defaultRouteIface = await _findDefaultRouteInterface(upSet);
+      if (defaultRouteIface != null) {
+        return (interfaceName: defaultRouteIface, linkDown: false);
+      }
+    }
+
+    // 2. Otherwise prefer an UP interface with recent traffic delta over an
+    //    idle interface with larger historical lifetime totals.
+    final candidates = List<String>.from(
+      upInterfaces.isNotEmpty ? upInterfaces : available,
+    );
+    int deltaFor(String iface) {
+      final prev = _previousTotalsByInterface[iface];
+      if (prev == null) return 0;
+      final cur = parsed[iface]!.rxBytes + parsed[iface]!.txBytes;
+      return cur > prev ? (cur - prev) : 0;
+    }
+
     candidates.sort((a, b) {
+      final dCmp = deltaFor(b).compareTo(deltaFor(a));
+      if (dCmp != 0) return dCmp;
       final aTotal = parsed[a]!.rxBytes + parsed[a]!.txBytes;
       final bTotal = parsed[b]!.rxBytes + parsed[b]!.txBytes;
       return bTotal.compareTo(aTotal);
     });
-    return candidates.first;
+    return (interfaceName: candidates.first, linkDown: upInterfaces.isEmpty);
   }
 
   @override
@@ -490,6 +624,7 @@ class LinuxNetworkProvider implements NetworkTelemetryProvider {
     _baselineInterface = null;
     _previousCounters = null;
     _previousMonotonic = null;
+    _previousTotalsByInterface.clear();
   }
 
   @override

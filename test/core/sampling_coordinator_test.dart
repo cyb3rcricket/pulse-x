@@ -45,6 +45,9 @@ class _SimpleMemoryProvider implements MemoryTelemetryProvider {
   Future<MemorySample> sample() async => _sample();
 
   @override
+  void resetBaseline() {}
+
+  @override
   void dispose() => disposed = true;
 }
 

@@ -123,9 +123,15 @@ class _NeuralSubsystemPanelState extends State<NeuralSubsystemPanel> {
       return o.diagnostic ?? 'Local API unavailable';
     }
     if (o.loadedModels.isEmpty) {
+      if (!o.inventoryAvailable) {
+        return '0 loaded • inventory unavailable';
+      }
       final inst = o.installedCount;
       final noun = inst == 1 ? 'model' : 'models';
-      return '0 loaded • $inst $noun installed';
+      final partial = o.skippedInvalidInstalledCount > 0
+          ? ' (+${o.skippedInvalidInstalledCount} unrecognized)'
+          : '';
+      return '0 loaded • $inst $noun installed$partial';
     }
     final first = o.loadedModels.first;
     final extra = o.loadedModels.length > 1
@@ -412,20 +418,21 @@ class _ExpandedNeuralDetails extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final installedSummary = ollama.installedModels.isEmpty
-        ? 'None reported'
-        : ollama.installedModels
-              .take(4)
-              .map((m) {
-                final bits = <String>[
-                  if (m.parameterSize != null) m.parameterSize!,
-                  if (m.quantization != null) m.quantization!,
-                  if (m.contextLength != null)
-                    TelemetryFormatters.formatContextLength(m.contextLength),
-                ];
-                return bits.isEmpty ? m.name : '${m.name} (${bits.join(', ')})';
-              })
-              .join('; ');
+    final installedSummary = !ollama.inventoryAvailable
+        ? 'Unavailable (${ollama.inventoryDiagnostic ?? 'inventory query failed'})'
+        : (ollama.installedModels.isEmpty
+              ? (ollama.skippedInvalidInstalledCount > 0
+                    ? '0 valid (${ollama.skippedInvalidInstalledCount} unrecognized entries)'
+                    : 'None reported')
+              : '${ollama.installedModels.take(4).map((m) {
+                      final bits = <String>[if (m.parameterSize != null) m.parameterSize!, if (m.quantization != null) m.quantization!, if (m.contextLength != null) TelemetryFormatters.formatContextLength(m.contextLength)];
+                      return bits.isEmpty ? m.name : '${m.name} (${bits.join(', ')})';
+                    }).join('; ')}'
+                    '${ollama.skippedInvalidInstalledCount > 0 ? ' (+${ollama.skippedInvalidInstalledCount} unrecognized)' : ''}');
+
+    final installedCountLabel = ollama.inventoryAvailable
+        ? '${ollama.installedCount} installed'
+        : 'inventory unavailable';
 
     return Container(
       padding: const EdgeInsets.all(8),
@@ -442,7 +449,7 @@ class _ExpandedNeuralDetails extends StatelessWidget {
         children: <Widget>[
           Text(
             'Ollama${ollama.version != null ? ' v${ollama.version}' : ''}: '
-            '${ollama.loadedCount} resident / ${ollama.installedCount} installed '
+            '${ollama.loadedCount} resident / $installedCountLabel '
             '(residency ≠ active generation)',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,

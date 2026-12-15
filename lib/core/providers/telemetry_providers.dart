@@ -14,6 +14,7 @@ abstract interface class CpuTelemetryProvider {
 abstract interface class MemoryTelemetryProvider {
   bool get isSupported;
   Future<MemorySample> sample();
+  void resetBaseline();
   void dispose();
 }
 
@@ -145,6 +146,9 @@ class _UnsupportedMemoryProvider implements MemoryTelemetryProvider {
   @override
   Future<MemorySample> sample() async =>
       MemorySample.unsupported(_clock.now(), platformName: _platformName);
+
+  @override
+  void resetBaseline() {}
 
   @override
   void dispose() {}

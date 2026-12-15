@@ -103,6 +103,9 @@ class ReactorDashboardScreen extends StatelessWidget {
                               onToggleEfiPreference ??
                               coordinator.setIncludeEfiPartitions;
                           final showGraphs = settings.showHistoryGraphs;
+                          final historyWindow = Duration(
+                            seconds: settings.historyDurationSec,
+                          );
 
                           return SingleChildScrollView(
                             child: wide
@@ -119,18 +122,24 @@ class ReactorDashboardScreen extends StatelessWidget {
                                             _ProcessorModule(
                                               cpu: snapshot.cpu,
                                               history: snapshot.cpuHistory,
+                                              windowDuration: historyWindow,
+                                              windowEnd: snapshot.capturedAt,
                                               showGraph: showGraphs,
                                             ),
                                             const SizedBox(height: 9),
                                             _MemoryModule(
                                               memory: snapshot.memory,
                                               history: snapshot.memoryHistory,
+                                              windowDuration: historyWindow,
+                                              windowEnd: snapshot.capturedAt,
                                               showGraph: showGraphs,
                                             ),
                                             const SizedBox(height: 9),
                                             _GraphicsModule(
                                               gpu: snapshot.gpu,
                                               history: snapshot.gpuHistory,
+                                              windowDuration: historyWindow,
+                                              windowEnd: snapshot.capturedAt,
                                               showGraph: showGraphs,
                                               onSelectDevice: gpuHandler,
                                             ),
@@ -189,18 +198,24 @@ class ReactorDashboardScreen extends StatelessWidget {
                                       _ProcessorModule(
                                         cpu: snapshot.cpu,
                                         history: snapshot.cpuHistory,
+                                        windowDuration: historyWindow,
+                                        windowEnd: snapshot.capturedAt,
                                         showGraph: showGraphs,
                                       ),
                                       const SizedBox(height: 9),
                                       _MemoryModule(
                                         memory: snapshot.memory,
                                         history: snapshot.memoryHistory,
+                                        windowDuration: historyWindow,
+                                        windowEnd: snapshot.capturedAt,
                                         showGraph: showGraphs,
                                       ),
                                       const SizedBox(height: 9),
                                       _GraphicsModule(
                                         gpu: snapshot.gpu,
                                         history: snapshot.gpuHistory,
+                                        windowDuration: historyWindow,
+                                        windowEnd: snapshot.capturedAt,
                                         showGraph: showGraphs,
                                         onSelectDevice: gpuHandler,
                                       ),
@@ -269,9 +284,15 @@ class ReactorDashboardScreen extends StatelessWidget {
   }
 
   String _buildFooterSummary(TelemetrySnapshot s, MetricStatus overall) {
+    final anyServiceEnabled =
+        settings.enableOllama ||
+        settings.enableHermes ||
+        settings.enableTailscale;
     return switch (overall) {
       MetricStatus.valid =>
-        'Hardware telemetry and optional local service monitors active.',
+        anyServiceEnabled
+            ? 'Core hardware telemetry live; optional local service monitors enabled.'
+            : 'Core hardware telemetry live; optional service monitors disabled.',
       MetricStatus.warmingUp =>
         'Capturing initial telemetry baseline (waiting for next delta sample).',
       MetricStatus.stale => 'Displaying last known hardware readings; one or more collectors are stale.',
@@ -289,11 +310,15 @@ class _ProcessorModule extends StatelessWidget {
   const _ProcessorModule({
     required this.cpu,
     required this.history,
+    required this.windowDuration,
+    required this.windowEnd,
     required this.showGraph,
   });
 
   final CpuSample cpu;
   final List<Measurement<double>> history;
+  final Duration windowDuration;
+  final DateTime windowEnd;
   final bool showGraph;
 
   @override
@@ -358,6 +383,8 @@ class _ProcessorModule extends StatelessWidget {
                   flex: 54,
                   child: TelemetryHistoryGraph(
                     samples: history,
+                    windowDuration: windowDuration,
+                    windowEnd: windowEnd,
                     emptyLabel: util.status == MetricStatus.warmingUp
                         ? 'WARMING UP'
                         : null,
@@ -391,11 +418,15 @@ class _MemoryModule extends StatelessWidget {
   const _MemoryModule({
     required this.memory,
     required this.history,
+    required this.windowDuration,
+    required this.windowEnd,
     required this.showGraph,
   });
 
   final MemorySample memory;
   final List<Measurement<double>> history;
+  final Duration windowDuration;
+  final DateTime windowEnd;
   final bool showGraph;
 
   @override
@@ -446,6 +477,13 @@ class _MemoryModule extends StatelessWidget {
                     ),
                     const _HairlineDivider(),
                     _MetricLine(
+                      label: 'AVAILABLE',
+                      value: TelemetryFormatters.formatBytesIec(
+                        memory.availableBytes,
+                      ),
+                    ),
+                    const _HairlineDivider(),
+                    _MetricLine(
                       label: 'TOTAL',
                       value: TelemetryFormatters.formatBytesIec(
                         memory.totalBytes,
@@ -464,7 +502,11 @@ class _MemoryModule extends StatelessWidget {
                 const SizedBox(width: 10),
                 Expanded(
                   flex: 54,
-                  child: TelemetryHistoryGraph(samples: history),
+                  child: TelemetryHistoryGraph(
+                    samples: history,
+                    windowDuration: windowDuration,
+                    windowEnd: windowEnd,
+                  ),
                 ),
               ],
             ],
@@ -492,12 +534,16 @@ class _GraphicsModule extends StatelessWidget {
   const _GraphicsModule({
     required this.gpu,
     required this.history,
+    required this.windowDuration,
+    required this.windowEnd,
     required this.showGraph,
     required this.onSelectDevice,
   });
 
   final GpuSample gpu;
   final List<Measurement<double>> history;
+  final Duration windowDuration;
+  final DateTime windowEnd;
   final bool showGraph;
   final ValueChanged<String?> onSelectDevice;
 
@@ -509,7 +555,9 @@ class _GraphicsModule extends StatelessWidget {
 
     final utilDisplay = (util != null && util.hasValue)
         ? TelemetryFormatters.formatPercent(util.value)
-        : TelemetryFormatters.statusLabel(device?.status ?? gpu.status);
+        : TelemetryFormatters.statusLabel(
+            util?.status ?? device?.status ?? gpu.status,
+          );
 
     final tempDisplay = (temp != null && temp.hasValue)
         ? TelemetryFormatters.formatTemperatureC(temp.value)
@@ -584,6 +632,8 @@ class _GraphicsModule extends StatelessWidget {
                   flex: 54,
                   child: TelemetryHistoryGraph(
                     samples: history,
+                    windowDuration: windowDuration,
+                    windowEnd: windowEnd,
                     emptyLabel: device == null ? 'NO GPU TELEMETRY' : null,
                   ),
                 ),
@@ -620,8 +670,16 @@ class _SystemStatusModule extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sys = snapshot.systemInfo;
+    final peripheralsDegraded =
+        snapshot.gpu.status == MetricStatus.error ||
+        snapshot.gpu.status == MetricStatus.unavailable ||
+        snapshot.network.status == MetricStatus.error ||
+        snapshot.network.status == MetricStatus.unavailable;
     final conditionText = switch (overall) {
-      MetricStatus.valid => 'Nominal (Live)',
+      MetricStatus.valid =>
+        peripheralsDegraded
+            ? 'Core Live (Peripheral Partial)'
+            : 'Core Nominal (Live)',
       MetricStatus.warmingUp => 'Warming Up',
       MetricStatus.stale => 'Stale Readings',
       MetricStatus.error => 'Collector Fault',
@@ -691,14 +749,17 @@ class _MassStorageModule extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final visibleVolumes = selectedMounts.isEmpty
+    final hasSelectionFilter = selectedMounts.isNotEmpty;
+    final visibleVolumes = hasSelectionFilter
         ? storage.volumes
-        : storage.volumes
               .where((v) => selectedMounts.contains(v.mountPoint))
-              .toList();
-    final volumesToShow = visibleVolumes.isNotEmpty
-        ? visibleVolumes
+              .toList()
         : storage.volumes;
+    final volumesToShow = visibleVolumes;
+    final emptyMessage = (hasSelectionFilter && storage.volumes.isNotEmpty)
+        ? 'Selected storage volume(s) not currently mounted (${selectedMounts.join(', ')})'
+        : (storage.diagnostic ??
+              TelemetryFormatters.statusLabel(storage.status));
     final readDisplay = diskIo.readBytesPerSec.hasValue
         ? TelemetryFormatters.formatRateBytesPerSec(
             diskIo.readBytesPerSec.value,
@@ -728,11 +789,7 @@ class _MassStorageModule extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (volumesToShow.isEmpty)
-            Text(
-              storage.diagnostic ??
-                  TelemetryFormatters.statusLabel(storage.status),
-              style: ReactorGreenTypography.mutedNote,
-            )
+            Text(emptyMessage, style: ReactorGreenTypography.mutedNote)
           else
             for (var i = 0; i < volumesToShow.length; i++) ...<Widget>[
               if (i > 0) const _HairlineDivider(),

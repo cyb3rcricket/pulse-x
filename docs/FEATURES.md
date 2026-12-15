@@ -1,13 +1,13 @@
 # Functional requirements
 
-Status: specification, not implemented. P0 = foundation/release-critical; P1 = Linux release feature, gated by hardware or platform capability; P2 = future. See ROADMAP.md for sequencing.
+Status: living specification (`1.0.0-beta.1` implements P0 and Linux P1 scope except per-core CPU breakdown and position restoration, explicitly noted below). P0 = foundation/release-critical; P1 = Linux release feature, gated by hardware or platform capability; P2 = future. See ROADMAP.md for sequencing.
 
 ## Core telemetry
 
 | ID | Priority | Requirement |
 |---|---|---|
 | CPU-01 | P0 | Overall utilization, segmented/circular gauge and rolling history. Linux: delta of `/proc/stat`; exclude guest fields from sum to avoid double counting. Document idle/iowait convention. First sample and reset are unavailable/warming up. |
-| CPU-02 | P1 | CPU model, logical cores, per-core load, supported frequency and temperatures. Label actual reported sensor/frequency meaning; no guessed sensors. |
+| CPU-02 | P1 | CPU model, logical cores, supported frequency and temperatures (per-core load breakdown deferred post-`1.0.0-beta.1`). Label actual reported sensor/frequency meaning; no guessed sensors. |
 | RAM-01 | P0 | Total, used, available and percentage; Linux used = total − MemAvailable. Use explicit unit conversion, handle missing fields and inconsistent totals. |
 | RAM-02 | P1 | Swap total, used, percentage; no division by zero when swap is disabled. |
 | GPU-01 | P1 | Discover GPUs; model, utilization, temperature, VRAM usage/total where supported. NVIDIA via supported `nvidia-smi` query; AMD/Intel via accessible supported driver interfaces. Integrated/shared memory is not dedicated VRAM. Multiple GPUs selectable. |

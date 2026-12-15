@@ -160,21 +160,13 @@ void main() {
         );
       });
 
-      final runner = FakeCommandRunner((exe, args) async {
-        if (!cliExists) {
-          return const CommandResult(
-            exitCode: -1,
-            stdout: '',
-            stderr: 'No such file or directory',
-            executableNotFound: true,
-          );
-        }
-        return const CommandResult(
-          exitCode: 0,
-          stdout: 'ollama version is 0.40.22\n',
-          stderr: '',
-        );
-      });
+      final runner = FakeCommandRunner(
+        (exe, args) async {
+          fail('Ollama provider must never execute subprocesses on refusal');
+        },
+        executableFinder: (exe) async =>
+            (exe == 'ollama' && cliExists) ? '/usr/local/bin/ollama' : null,
+      );
 
       final provider = LocalOllamaProvider(
         httpClient: http,
@@ -330,7 +322,7 @@ void main() {
 
       final runner = FakeCommandRunner((exe, args) async {
         expect(exe, 'tailscale');
-        expect(args, const <String>['status', '--json']);
+        expect(args, const <String>['status', '--json', '--peers=false']);
         return switch (scenario) {
           'connected' => const CommandResult(
             exitCode: 0,
@@ -521,7 +513,7 @@ class _CallbackOllamaProvider implements OllamaServiceProvider {
   final Future<OllamaStatusSample> Function() _fn;
 
   @override
-  Future<OllamaStatusSample> sample() => _fn();
+  Future<OllamaStatusSample> sample({bool Function()? isCancelled}) => _fn();
 
   @override
   void dispose() {}
@@ -532,7 +524,7 @@ class _CallbackHermesProvider implements HermesServiceProvider {
   final Future<HermesStatusSample> Function() _fn;
 
   @override
-  Future<HermesStatusSample> sample() => _fn();
+  Future<HermesStatusSample> sample({bool Function()? isCancelled}) => _fn();
 
   @override
   void dispose() {}
@@ -543,7 +535,7 @@ class _CallbackTailscaleProvider implements TailscaleServiceProvider {
   final Future<TailscaleStatusSample> Function() _fn;
 
   @override
-  Future<TailscaleStatusSample> sample() => _fn();
+  Future<TailscaleStatusSample> sample({bool Function()? isCancelled}) => _fn();
 
   @override
   void dispose() {}

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_info.dart';
@@ -24,6 +25,7 @@ class PreferencesScreen extends StatefulWidget {
     super.key,
     required this.settingsController,
     required this.snapshot,
+    this.snapshotListenable,
     required this.capabilities,
     required this.autostartAdapter,
     required this.showWindowButtons,
@@ -39,6 +41,7 @@ class PreferencesScreen extends StatefulWidget {
 
   final SettingsController settingsController;
   final TelemetrySnapshot snapshot;
+  final ValueListenable<TelemetrySnapshot>? snapshotListenable;
   final WindowCapabilities capabilities;
   final AutostartAdapter autostartAdapter;
   final bool showWindowButtons;
@@ -58,6 +61,77 @@ class PreferencesScreen extends StatefulWidget {
 class _PreferencesScreenState extends State<PreferencesScreen> {
   _PrefsTab _activeTab = _PrefsTab.appearance;
   String? _statusMessage;
+  bool _autostartBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _reconcileAutostartState();
+  }
+
+  Future<void> _reconcileAutostartState() async {
+    if (!widget.autostartAdapter.isSupported) return;
+    final actualEnabled = await widget.autostartAdapter.isEnabled(
+      verifyExecutableExists: true,
+    );
+    if (!mounted) return;
+    final current = widget.settingsController.value;
+    if (current.launchAtLogin != actualEnabled) {
+      await widget.settingsController.update(
+        current.copyWith(launchAtLogin: actualEnabled),
+      );
+      if (mounted && !actualEnabled) {
+        setState(
+          () => _statusMessage = 'Launch-at-login entry was missing or obsolete; preference reconciled.',
+        );
+      }
+    }
+  }
+
+  Widget _buildWithSnapshot(AppSettings s, TelemetrySnapshot currentSnapshot) {
+    return ReactorChassis(
+      glowIntensity: s.glowIntensity,
+      overallStatus: MetricStatus.valid,
+      statusLabel: 'CONFIG',
+      footerSummary:
+          _statusMessage ??
+          'Preferences are validated locally and stored without secrets.',
+      timestampText: TelemetryFormatters.formatFullTimestamp(
+        currentSnapshot.capturedAt,
+      ),
+      versionLabel: 'PULSE X ${AppInfo.displayVersion}',
+      showWindowButtons: widget.showWindowButtons,
+      isMaximized: widget.isMaximized,
+      onRefresh: widget.onRefresh,
+      onMinimize: widget.onMinimize,
+      onToggleMaximize: widget.onToggleMaximize,
+      onClose: widget.onCloseWindow,
+      onStartDragMove: widget.onStartDragMove,
+      onStartResizeDrag: widget.onStartResizeDrag,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _TabStrip(
+            active: _activeTab,
+            onSelect: (tab) => setState(() => _activeTab = tab),
+            onBack: widget.onClosePreferences,
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: SingleChildScrollView(
+              child: switch (_activeTab) {
+                _PrefsTab.appearance => _buildAppearanceTab(s),
+                _PrefsTab.monitoring => _buildMonitoringTab(s, currentSnapshot),
+                _PrefsTab.integrations => _buildIntegrationsTab(s),
+                _PrefsTab.desktop => _buildDesktopTab(s),
+                _PrefsTab.about => _buildAboutTab(currentSnapshot),
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -67,46 +141,16 @@ class _PreferencesScreenState extends State<PreferencesScreen> {
         child: ValueListenableBuilder<AppSettings>(
           valueListenable: widget.settingsController.settings,
           builder: (BuildContext context, AppSettings s, Widget? _) {
-            return ReactorChassis(
-              glowIntensity: s.glowIntensity,
-              overallStatus: MetricStatus.valid,
-              statusLabel: 'CONFIG',
-              footerSummary: _statusMessage ?? 'Preferences are validated locally and stored without secrets.',
-              timestampText: TelemetryFormatters.formatFullTimestamp(
-                widget.snapshot.capturedAt,
-              ),
-              versionLabel: 'PULSE X ${AppInfo.displayVersion}',
-              showWindowButtons: widget.showWindowButtons,
-              isMaximized: widget.isMaximized,
-              onRefresh: widget.onRefresh,
-              onMinimize: widget.onMinimize,
-              onToggleMaximize: widget.onToggleMaximize,
-              onClose: widget.onCloseWindow,
-              onStartDragMove: widget.onStartDragMove,
-              onStartResizeDrag: widget.onStartResizeDrag,
-              body: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  _TabStrip(
-                    active: _activeTab,
-                    onSelect: (tab) => setState(() => _activeTab = tab),
-                    onBack: widget.onClosePreferences,
-                  ),
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      child: switch (_activeTab) {
-                        _PrefsTab.appearance => _buildAppearanceTab(s),
-                        _PrefsTab.monitoring => _buildMonitoringTab(s),
-                        _PrefsTab.integrations => _buildIntegrationsTab(s),
-                        _PrefsTab.desktop => _buildDesktopTab(s),
-                        _PrefsTab.about => _buildAboutTab(),
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            );
+            final listenable = widget.snapshotListenable;
+            if (listenable != null) {
+              return ValueListenableBuilder<TelemetrySnapshot>(
+                valueListenable: listenable,
+                builder: (BuildContext context, TelemetrySnapshot snap, _) {
+                  return _buildWithSnapshot(s, snap);
+                },
+              );
+            }
+            return _buildWithSnapshot(s, widget.snapshot);
           },
         ),
       ),
@@ -235,10 +279,10 @@ class _PreferencesScreenState extends State<PreferencesScreen> {
     );
   }
 
-  Widget _buildMonitoringTab(AppSettings s) {
-    final gpus = widget.snapshot.gpu.devices;
-    final ifaces = widget.snapshot.network.availableInterfaces;
-    final volumes = widget.snapshot.storage.volumes;
+  Widget _buildMonitoringTab(AppSettings s, TelemetrySnapshot currentSnapshot) {
+    final gpus = currentSnapshot.gpu.devices;
+    final ifaces = currentSnapshot.network.availableInterfaces;
+    final volumes = currentSnapshot.storage.volumes;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -346,8 +390,7 @@ class _PreferencesScreenState extends State<PreferencesScreen> {
               ),
               _SliderSettingRow(
                 label: 'Rolling graph history duration',
-                valueLabel:
-                    '${s.historyDurationSec} s (${s.historySampleCount} pts)',
+                valueLabel: '${s.historyDurationSec} s',
                 value: s.historyDurationSec.toDouble(),
                 min: 15,
                 max: 300,
@@ -500,13 +543,12 @@ class _PreferencesScreenState extends State<PreferencesScreen> {
               _ToggleSettingRow(
                 label: 'Remember window position',
                 subtitle: caps.canPosition
-                    ? 'Restore last screen position on launch'
+                    ? 'Window position restoration is not yet implemented in this release'
                     : (caps.positionReason ??
                           'Unsupported on this desktop session'),
-                value: caps.canPosition && s.rememberWindowPosition,
-                enabled: caps.canPosition,
-                onChanged: (v) =>
-                    _update(s.copyWith(rememberWindowPosition: v)),
+                value: false,
+                enabled: false,
+                onChanged: (_) {},
               ),
               _ToggleSettingRow(
                 label: 'Always-on-top mode',
@@ -545,23 +587,46 @@ class _PreferencesScreenState extends State<PreferencesScreen> {
                     : (widget.autostartAdapter.unsupportedReason ??
                           'Unsupported on this platform'),
                 value: s.launchAtLogin,
-                enabled: widget.autostartAdapter.isSupported,
+                enabled: widget.autostartAdapter.isSupported && !_autostartBusy,
                 onChanged: (v) async {
-                  final ok = await widget.autostartAdapter.setEnabled(v);
-                  if (ok) {
-                    await _update(s.copyWith(launchAtLogin: v));
-                    if (mounted) {
-                      setState(
-                        () => _statusMessage = v
-                            ? 'User-level XDG autostart enabled.'
-                            : 'User-level XDG autostart removed.',
+                  if (_autostartBusy) return;
+                  setState(() => _autostartBusy = true);
+                  try {
+                    final ok = await widget.autostartAdapter.setEnabled(v);
+                    if (!mounted) return;
+                    if (ok) {
+                      final latest = widget.settingsController.value;
+                      final saved = await _update(
+                        latest.copyWith(launchAtLogin: v),
                       );
+                      if (mounted && saved) {
+                        setState(
+                          () => _statusMessage = v
+                              ? 'User-level XDG autostart enabled.'
+                              : 'User-level XDG autostart removed.',
+                        );
+                      }
+                    } else {
+                      final actual = await widget.autostartAdapter.isEnabled(
+                        verifyExecutableExists: true,
+                      );
+                      if (!mounted) return;
+                      final latest = widget.settingsController.value;
+                      if (latest.launchAtLogin != actual) {
+                        await widget.settingsController.update(
+                          latest.copyWith(launchAtLogin: actual),
+                        );
+                      }
+                      if (mounted) {
+                        setState(
+                          () => _statusMessage = 'Could not update login startup entry (refused or permission denied).',
+                        );
+                      }
                     }
-                  } else if (mounted) {
-                    setState(
-                      () => _statusMessage =
-                          'Could not update login startup entry.',
-                    );
+                  } finally {
+                    if (mounted) {
+                      setState(() => _autostartBusy = false);
+                    }
                   }
                 },
               ),
@@ -579,12 +644,35 @@ class _PreferencesScreenState extends State<PreferencesScreen> {
                   label: 'RESET ALL SETTINGS TO DEFAULTS',
                   danger: true,
                   onPressed: () async {
-                    if (s.launchAtLogin &&
-                        widget.autostartAdapter.isSupported) {
-                      await widget.autostartAdapter.setEnabled(false);
+                    var autostartRemovalFailed = false;
+                    if (widget.autostartAdapter.isSupported) {
+                      final activeOnDisk = await widget.autostartAdapter
+                          .isEnabled();
+                      if (s.launchAtLogin || activeOnDisk) {
+                        final removed = await widget.autostartAdapter
+                            .setEnabled(false);
+                        if (!removed) {
+                          autostartRemovalFailed = true;
+                        }
+                      }
                     }
-                    await widget.settingsController.resetAll();
-                    if (mounted) {
+                    final saved = autostartRemovalFailed
+                        ? await widget.settingsController.update(
+                            AppSettings.defaults.copyWith(launchAtLogin: true),
+                          )
+                        : await widget.settingsController.resetAll();
+                    if (!mounted) return;
+                    if (autostartRemovalFailed) {
+                      setState(
+                        () => _statusMessage = 'Other settings reset, but login startup entry could not be removed.',
+                      );
+                    } else if (!saved) {
+                      setState(
+                        () => _statusMessage =
+                            widget.settingsController.lastSaveError.value ??
+                            'Could not persist reset preferences.',
+                      );
+                    } else {
                       setState(
                         () =>
                             _statusMessage = 'All settings reset to defaults.',
@@ -600,9 +688,9 @@ class _PreferencesScreenState extends State<PreferencesScreen> {
     );
   }
 
-  Widget _buildAboutTab() {
+  Widget _buildAboutTab(TelemetrySnapshot currentSnapshot) {
     final caps = widget.capabilities;
-    final sys = widget.snapshot.systemInfo;
+    final sys = currentSnapshot.systemInfo;
 
     return ReactorModulePanel(
       title: 'About ${AppInfo.appName}',
@@ -650,8 +738,16 @@ class _PreferencesScreenState extends State<PreferencesScreen> {
     );
   }
 
-  Future<void> _update(AppSettings next) async {
-    await widget.settingsController.update(next);
+  Future<bool> _update(AppSettings next) async {
+    final ok = await widget.settingsController.update(next);
+    if (!ok && mounted) {
+      setState(
+        () => _statusMessage =
+            widget.settingsController.lastSaveError.value ??
+            'Could not save preferences; restored last saved state.',
+      );
+    }
+    return ok;
   }
 }
 

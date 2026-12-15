@@ -9,12 +9,16 @@ class HermesServiceDescriptor {
     required this.installed,
     required this.enabled,
     this.backend,
+    this.unitName,
+    this.scope,
   });
 
   final bool available;
   final bool installed;
   final bool enabled;
   final String? backend;
+  final String? unitName;
+  final String? scope;
 }
 
 /// Parses the single-line JSON emitted by `hermes gateway service-status --json`.
@@ -40,11 +44,24 @@ HermesServiceDescriptor? parseHermesServiceStatusJson(String output) {
         ? rawBackend.trim()
         : null;
 
+    final rawUnit =
+        decoded['unit'] ?? decoded['service'] ?? decoded['unit_name'];
+    final unitName = rawUnit is String && rawUnit.trim().isNotEmpty
+        ? rawUnit.trim()
+        : null;
+
+    final rawScope = decoded['scope'];
+    final scope = rawScope is String && rawScope.trim().isNotEmpty
+        ? rawScope.trim().toLowerCase()
+        : null;
+
     return HermesServiceDescriptor(
       available: available is bool ? available : false,
       installed: installed,
       enabled: enabled is bool ? enabled : false,
       backend: backend,
+      unitName: unitName,
+      scope: scope,
     );
   } catch (_) {
     return null;
@@ -116,8 +133,10 @@ ServiceState classifyHermesGatewayStatus({
     return ServiceState.stopped;
   }
 
-  if (exitCode != 0 && descriptor != null && descriptor.installed) {
-    return ServiceState.stopped;
+  // Do not coerce generic non-zero command failures (tracebacks, config/DBus
+  // errors) into ServiceState.stopped without affirmative stopped evidence.
+  if (exitCode != 0) {
+    return ServiceState.unavailable;
   }
 
   return ServiceState.unknown;

@@ -1,10 +1,10 @@
 # Pulse X v1.0.0-beta.1 — Draft Release Notes
 
 **Release type:** Initial Public Linux x86-64 Beta  
-**Date:** 2026-12-12  
-**Target platforms:** Zorin OS 18.2 (verified) & Ubuntu 24.04 / 22.04 `amd64` derivatives (compatible packaging)
+**Release date** — Pending beta approval.
+**Target platforms** — Tested locally on Zorin OS 18.2 (x86-64). Clean installation testing is pending for Zorin OS 18.2 and Ubuntu 24.04 and 22.04 derivatives.
 
-> **Draft notice:** These release notes are prepared for Milestone 7 review. Confirm copyright holder details in `LICENSE` and `DEBIAN/control` (`Maintainer`) before publishing a public release.
+> **Draft notice** — The release identity is confirmed. Publication remains pending the [M7 release checklist](RELEASE-CHECKLIST.md).
 
 ---
 
@@ -40,5 +40,5 @@ Measured on the Linux release executable (Zorin OS 18.2, GNOME 46 Wayland, 6C/12
 
 - Aspirational single-core idle CPU targets (`<= 1%` full / `<= 0.5%` compact) are not met at 1 Hz due to Flutter GTK/Impeller/Mesa frame rendering overhead; use the **Economy** preset for lower idle CPU.
 - GNOME Wayland restricts absolute window placement, always-on-top, window transparency, and native system tray icons (honestly disabled in Preferences).
-- Physical **NVIDIA** and **Intel** GPU hardware, live loaded **Ollama** models, active running **Hermes** gateway, physical suspend/resume, multi-monitor, clean-VM `.deb` install, and an extended **8-hour** soak test remain manual beta verification items.
+- Physical **NVIDIA** and **Intel** GPU hardware, live loaded **Ollama** models, active running **Hermes** gateway, physical suspend/resume, multi-monitor, clean-VM `.deb` install, and an extended **8-hour** soak test remain open pre-publication checks in the [M7 checklist](RELEASE-CHECKLIST.md).
 - Linux `x86_64` only for `1.0.0-beta.1`; Windows and macOS are planned for future milestones.

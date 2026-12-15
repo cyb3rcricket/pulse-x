@@ -10,7 +10,7 @@ XDG_CURRENT_DESKTOP=zorin:GNOME
 GNOME Shell 46.0
 ```
 
-Zorin OS is the initial development target. Exact OS release, CPU architecture, SDK versions, memory/GPU and sensor capabilities have not been verified in this project. Local AI services are expected to be relevant; their current installation/status must be detected. Do not assume a particular RAM size or GPU from visual concepts. Hostname, network addresses and other machine identifiers are intentionally omitted from committed documentation.
+Zorin OS 18.2 (Ubuntu 24.04 `noble` base) is the initial verified development target (see populated read-only discovery inventory below). Do not assume a particular RAM size or GPU from visual concepts. Hostname, network addresses and other machine identifiers are intentionally omitted from committed documentation.
 
 ## M1 discovery checklist
 

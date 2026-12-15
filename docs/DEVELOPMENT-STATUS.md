@@ -1,47 +1,45 @@
 # Development status
 
-Last updated: 2026-12-12
+Last updated: 2026-12-15
 
-**Version:** `1.0.0-beta.1` (M7 Linux Release Preparation — ready for M7 acceptance gate)  
-**Current milestone:** M7 / `1.0.0-beta.1` — complete (awaiting M7 gate review; **do not publish, push, or start M8/M9 without approval**)  
-**Repository state:** Reproducible Linux x86-64 beta release artifacts (`.deb`, portable `.tar.gz`, staged `PulseX.AppDir`, `SHA256SUMS.txt`), original Reactor Green vector/raster icons, validated Freedesktop desktop launcher & AppStream metadata, Live/Economy refresh presets, public `README.md` with sanitized screenshots, `LICENSE` (draft MIT pending owner copyright confirmation), `THIRD-PARTY-NOTICES.md`, `CONTRIBUTING.md`, `SECURITY.md`, release notes, testing checklist, and GitHub Actions Linux CI workflow.
+**Version:** `1.0.0-beta.1` (M7 Linux Release Preparation — pre-release remediation implemented locally; **release publication remains blocked pending owner review and release testing**)\
+**Current milestone:** M7 / `1.0.0-beta.1` — open pending release testing. Do not commit, push, publish, or start M8/M9 without approval.
 
-## Completed
+## Completed (M7 remediation)
 
-- [x] M1–M6 approved (foundation, Reactor Green UI, hardware telemetry, Neural Subsystem, compact mode/preferences/window adapter, reliability/performance/accessibility)
-- [x] Updated version to `1.0.0-beta.1` across `pubspec.yaml` (`1.0.0-beta.1+1`), `lib/core/app_info.dart`, UI footers, About screen, `.deb` metadata (`1.0.0~beta.1-1`), `CHANGELOG.md`, and release notes; removed unused `cupertino_icons` dependency
-- [x] Added **Live (`1s / 2s`)** and **Economy (`3s / 5s`)** refresh presets in `Preferences -> Monitoring` (using existing `AppSettings` fields, covered by automated tests)
-- [x] Created original Reactor Green application icon (`packaging/linux/icons/scalable/pulse-x.svg` + hicolor PNGs `16×16` through `512×512`), updated GTK `APPLICATION_ID` to `io.pulsex.PulseX`, set window icon name `pulse-x`, and validated `packaging/linux/io.pulsex.PulseX.desktop` (`desktop-file-validate`: 0 warnings) + `io.pulsex.PulseX.metainfo.xml`
-- [x] Built reproducible Linux x86-64 release scripts (`packaging/linux/build_release.sh`, `packaging/linux/build_appimage.sh`) producing `dist/pulse-x_1.0.0-beta.1_amd64.deb` (`7.7 MiB`), `dist/pulse-x-1.0.0-beta.1-linux-x86_64.tar.gz` (`9.4 MiB`), staged `dist/PulseX.AppDir` (builds `.AppImage` when `appimagetool` is available), and `dist/SHA256SUMS.txt`
-- [x] Validated package integrity (`dpkg-deb --info`/`--contents`, `sha256sum -c`), isolated extraction into a space-containing path, user-level `install-user.sh` & `uninstall-user.sh`, pre-existing settings preservation, autostart non-mutation, 3s smoke launches of both portable and `AppDir` binaries, and post-packaging Live & Economy benchmarks
-- [x] Authored public documentation and release engineering files: `README.md` (with privacy-sanitized `docs/screenshots/pulse-x-full.png` and `docs/screenshots/pulse-x-compact.png`), `LICENSE` (MIT placeholder awaiting owner confirmation), `THIRD-PARTY-NOTICES.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/RELEASE-NOTES-1.0.0-beta.1.md`, `docs/RELEASE-CHECKLIST.md`, `docs/PLATFORM-SUPPORT.md`, and `.github/workflows/linux-ci.yml`
-- [x] Audited tracked source, packaging, and docs for accidental secrets, personal hostnames, or home paths (clean; `linux/flutter/ephemeral` and `/dist/` gitignored)
+- [x] Confirmed release identity in `LICENSE`, `README.md` and `packaging/linux/build_release.sh`. Updated `test/packaging/linux_packaging_test.dart` to use explicit invalid fixtures. Packaging tests passed (3/3), and isolated packaging verified the Debian contact, matching license files and checksums.
 
-## Next actions
+- [x] **Local-only transport & pre-query filtering:** `IoLocalHttpClient` now forces direct connections (`findProxy = DIRECT`), restricts hosts to numeric loopback (`127.0.0.0/8`, `::1`), blocks redirects, and enforces a single monotonic request deadline with socket abortion. Ollama refusal uses non-executing file discovery instead of spawning `ollama --version`. Tailscale passes `--peers=false` and bounds retained strings. Storage queries pass `df -l` plus pre-query FUSE exclusions (`-x`) and redact raw stderr.
+- [x] **Authoritative preferences, safe persistence & autostart:** `PulseXApp` awaits persisted settings before starting polling; `FileSettingsStore.load()` rejects non-regular settings paths (FIFOs/named pipes, directories, symlinks, sockets) before opening, bounds reads (`256 KiB` / `1 s`), preserves genuine absent first-run defaults (`ENOENT`), and fails closed (`false`) with `recoveredFromCorruption: true` on non-regular, oversized, unreadable, corrupted, or malformed integration preference fields/schema; mid-poll disabling cancels follow-up steps and ignores late completions. `FileSettingsStore` and `SettingsController` serialize/coalesce concurrent saves, use unique exclusive temporary files (`File.create(exclusive: true)`) with `0600` file permissions and `0700` ONLY on newly created Pulse X directories (never chmodding pre-existing caller-owned directories or symlink targets, checking POSIX `chmod` results), and revert to last durable state on write errors. `LinuxXdgAutostartAdapter` enforces `X-PulseX-Managed=true` ownership, absolute config roots, Freedesktop `%`/quote escaping, and open-time reconciliation in Preferences.
+- [x] **Bounded subprocesses & collector lifecycle:** `IoCommandRunner` uses asynchronous executable lookup (`FileSystemEntity.type`/`FileStat.stat`), arms a single overall monotonic deadline before lookup and `Process.start` (immediately killing and reaping late-started processes), enforces `1 MiB` per-stream byte caps, trusted system-directory lookup for core utilities, minimal environments, and best-effort Linux `setsid` process-group isolation using libc `getpgid`/`__errno_location`/`kill` (signaling `-childPid` only on confirmed active leadership or `errno == ESRCH` after confirmed child exit with open pipes, refusing ambiguous lookup errors with direct-PID `SIGKILL` fallback). `SamplingCoordinator` ages hung collectors into `MetricStatus.stale` / `isStale`, bounds `refreshAll`, and resets swap baselines alongside CPU/network/disk on resume/drift/gaps.
+- [x] **Telemetry accuracy, UI accessibility & native channel:** Fixed time-windowed history trimming and graph scaling, individual GPU utilization status formatting, PCI-slot GPU identity/cache invalidation/multi-sensor hwmon/unclassified memory labels, explicit unavailable Ollama inventory state, conservative Tailscale `Self.Online` and Hermes non-zero/activating classification, default-route/active-delta network selection, CPU topology/ACPI/multi-socket provenance, honest status/footer wording, available RAM & storage display without silent mount substitution, accessible `SemanticsAction.tap` on custom window controls, overflow-free `640×520` / `520×195` layouts up to `2.0×` text scale, truthful window memory/close persistence, live Preferences refresh, and GDK-backend detection + bounded geometry validation in `linux/runner/my_application.cc`.
+- [x] **Non-destructive deterministic packaging, repeatable packaging tests, AppStream & CI:** Packaging scripts build in private `mktemp -d` staging roots, validate `DIST_DIR` (rejecting symlinks, relative paths, `/`, `$HOME`, `$REPO_ROOT`, and `BUNDLE_DIR` overlap), preserve unrelated files in `DIST_DIR`, and protect non-managed `PulseX.AppDir` directories; `REQUIRE_RELEASE_IDENTITY=1` independently validates `LICENSE` copyright holder (rejecting placeholders and holderless `Copyright` lines) and `Maintainer`, propagating the single authoritative `LICENSE_FILE` across `.tar.gz`, `.deb`, and `PulseX.AppDir`; normalized `.tar.gz` (`0:0` numeric-only ownership) and `.deb` (`libc6 >= 2.34`, reproducible hashes across umasks/dirs/clocks); `install-user.sh`/`uninstall-user.sh` preflight ancestor directory types and target files before mutation, roll back cleanly on mid-copy failures for fresh installs and upgrades, record/verify managed icon SHA-256 hashes, and preserve foreign/locally modified icons and other installs; repeatable Linux packaging tests live in `test/packaging/linux_packaging_test.dart`; fixed AppStream validation, added `AppDir/usr/bin/pulse-x`, removed unused Material Icons font (`uses-material-design: false`), pinned GitHub Actions to verified full commit SHAs + Flutter `3.50.3` + `--enforce-lockfile`, and reconciled engineering/performance/security docs.
 
-- [ ] **Owner confirmation needed before publication:** Confirm copyright holder name for `LICENSE` and `Maintainer` contact for `packaging/linux/build_release.sh` (`DEBIAN/control`)
-- [ ] User review of Milestone 7 artifacts, public `README.md`, and `docs/RELEASE-CHECKLIST.md`
-- [ ] Optional manual user checks before public release (clean-VM `.deb` install/upgrade/remove, desktop menu launch, live Wayland window interactions, live loaded Ollama/Hermes, 8-hour soak)
-- [ ] Only upon explicit user approval: publish GitHub release / proceed to M8 (Windows) or M9 (macOS)
+## Release preparation
+
+- [ ] Rebuild final distribution artifacts with `REQUIRE_RELEASE_IDENTITY=1`.
+- [x] Replaced `1.png` in the only commit on public and local `main`. Verified no other changes were pushed. GitHub can still resolve the previous commit by direct ID.
+- [x] Owner confirmed GitHub private vulnerability reporting is enabled. Updated `SECURITY.md` and the release checklist.
+- [ ] **Manual release gate verification:** Run clean-VM `.deb` install, menu launch, upgrade, and removal on each claimed Linux base (and remaining manual hardware/compositor/soak checks in `docs/RELEASE-CHECKLIST.md`).
 
 ## Blockers / uncertainty
 
-- `LICENSE` copyright holder and `.deb` `Maintainer` field contain explicit placeholders awaiting project owner confirmation.
-- `appimagetool` is not installed on this host, so `dist/PulseX.AppDir` is staged and `AppRun`-verified while the `.AppImage` file itself was not generated locally.
-- Clean-VM `.deb` installation, physical NVIDIA/Intel GPU hardware, live loaded Ollama model, active Hermes gateway, physical suspend/resume, interactive Wayland pointer/minimize checks, login-session autostart, and 8-hour soak remain explicitly documented manual checks in `docs/RELEASE-CHECKLIST.md`.
+- Existing `dist/` artifacts predate the identity update. Withhold them and rebuild in a fresh directory before release.
+- Clean-VM `.deb` installation/upgrade/removal, physical NVIDIA/Intel GPU hardware, live loaded Ollama model, active Hermes gateway, physical suspend/resume, interactive Wayland/Orca checks, login-session autostart, 8-hour soak, and `.AppImage` generation (`appimagetool` absent) remain untested locally.
 
 ## Latest verification
 
-2026-12-12 on Zorin OS 18.2 (`7.0.0-44-generic`, `x86_64`, GNOME Shell 46.0 Wayland), Flutter `3.50.3` / Dart `3.14.3`:
-- `dart format --output=none --set-exit-if-changed lib test`: pass (0 changes)
-- `flutter analyze`: pass (`No issues found!`)
-- `flutter test`: pass (**40/40** tests passed)
-- `desktop-file-validate packaging/linux/io.pulsex.PulseX.desktop`: pass (0 warnings/hints)
-- `./packaging/linux/build_release.sh`: pass (`dist/pulse-x_1.0.0-beta.1_amd64.deb`, `dist/pulse-x-1.0.0-beta.1-linux-x86_64.tar.gz`, `dist/PulseX.AppDir`, `dist/SHA256SUMS.txt` verified `OK`)
-- Isolated space-path `.tar.gz` install/launch/uninstall + settings preservation + `AppDir` `AppRun` smoke launch + post-packaging Live (`5.98%` 1-core / `0.498%` machine) & Economy (`4.68%` 1-core / `0.390%` machine) benchmarks: pass
+2026-12-15 on Zorin OS 18.2 (`7.0.0-44-generic`, `x86_64`, GNOME Shell 46.0 Wayland), Flutter `3.50.3` / Dart `3.14.3`:
+- `flutter pub get --offline --enforce-lockfile`: pass
+- `dart format --output=none --set-exit-if-changed lib test`: pass (61 files, 0 changes)
+- `flutter analyze --no-pub`: pass (`No issues found!`)
+- `clang++ --analyze` on all 3 Linux `.cc` units (`my_application.cc`, `main.cc`, `generated_plugin_registrant.cc`): pass (0 diagnostics)
+- `flutter test --no-pub --coverage`: pass (**87/87** tests passed, including repeatable `test/packaging/linux_packaging_test.dart`; LCOV `5,237/6,281` = **83.38%**)
+- Clean isolated `flutter build linux --release --no-pub`: pass (0 bundled font files)
+- `bash -n packaging/linux/build_release.sh`, `bash -n packaging/linux/build_appimage.sh`, `desktop-file-validate`, `appstreamcli validate --no-net`: pass
+- Isolated double deterministic packaging (`umask 002` vs `077`, `SOURCE_DATE_EPOCH=1797374310`, confirmed repository `LICENSE` + `REQUIRE_RELEASE_IDENTITY=1`): pass (`diff -u` empty, byte-for-byte identical `LICENSE` across `.tar.gz`, `.deb`, and `PulseX.AppDir`, 58 tar members `0:0` numeric-only, sentinel protection)
 
 ## Handoff
 
-- Date and milestone: 2026-12-12 — M7 / `1.0.0-beta.1` complete (stopped at M7 acceptance gate)
-- Changed/added files: `pubspec.yaml`, `pubspec.lock`, `.gitignore`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `lib/core/app_info.dart`, `lib/ui/screens/preferences_screen.dart`, `linux/CMakeLists.txt`, `linux/runner/my_application.cc`, `test/core/reliability_and_m6_test.dart`, `packaging/linux/{build_release.sh,build_appimage.sh,io.pulsex.PulseX.desktop,io.pulsex.PulseX.metainfo.xml}`, `packaging/linux/icons/{scalable/pulse-x.svg,hicolor/*/apps/pulse-x.png}`, `docs/screenshots/{pulse-x-full.png,pulse-x-compact.png}`, `docs/{RELEASE-NOTES-1.0.0-beta.1.md,RELEASE-CHECKLIST.md,PLATFORM-SUPPORT.md,PERFORMANCE.md,TESTING.md,KNOWN-ISSUES.md,DEVELOPMENT-STATUS.md}`, `.github/workflows/linux-ci.yml`.
-- Next concrete task: Confirm copyright holder / maintainer metadata and approve M7 acceptance gate.
+- 2026-12-15 · M7 · Only the screenshot rewrite was pushed. Remediation changes remain local.
+- Pre-commit review passed locally. The release checklist and draft release notes distinguish local tests from clean VM evidence. Private audit notes are excluded via `.gitignore`. After approval, commit the reviewed files, verify CI and rebuild packages with `REQUIRE_RELEASE_IDENTITY=1` for clean VM testing.

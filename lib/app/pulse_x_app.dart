@@ -24,6 +24,7 @@ class PulseXApp extends StatefulWidget {
     super.key,
     this.coordinator,
     this.settingsController,
+    this.settingsStore,
     this.windowAdapter,
     this.autostartAdapter,
     this.initialMode,
@@ -31,6 +32,7 @@ class PulseXApp extends StatefulWidget {
 
   final SamplingCoordinator? coordinator;
   final SettingsController? settingsController;
+  final SettingsStore? settingsStore;
   final WindowAdapter? windowAdapter;
   final AutostartAdapter? autostartAdapter;
   final AppWindowMode? initialMode;
@@ -65,7 +67,9 @@ class _PulseXAppState extends State<PulseXApp> with WidgetsBindingObserver {
       _settingsController = widget.settingsController!;
       _ownsSettings = false;
     } else {
-      _settingsController = SettingsController(store: FileSettingsStore());
+      _settingsController = SettingsController(
+        store: widget.settingsStore ?? FileSettingsStore(),
+      );
       _ownsSettings = true;
     }
 
@@ -89,15 +93,20 @@ class _PulseXAppState extends State<PulseXApp> with WidgetsBindingObserver {
             : AppWindowMode.full);
 
     _settingsController.settings.addListener(_onSettingsChanged);
-    _coordinator.applySettings(_settingsController.value);
-    _coordinator.start();
+    if (!_ownsSettings && _settingsController.isLoaded) {
+      _coordinator.applySettings(_settingsController.value);
+      _coordinator.start();
+    }
 
     unawaited(_bootstrapDesktopState());
   }
 
   Future<void> _bootstrapDesktopState() async {
-    if (_ownsSettings) {
+    if (_ownsSettings || !_settingsController.isLoaded) {
       await _settingsController.load();
+      if (!mounted) return;
+      _coordinator.applySettings(_settingsController.value);
+      _coordinator.start();
     }
     final caps = await _windowAdapter.getCapabilities();
     if (!mounted) return;
@@ -136,54 +145,67 @@ class _PulseXAppState extends State<PulseXApp> with WidgetsBindingObserver {
     if (_capabilities.canCustomChrome) {
       await _windowAdapter.setDecorated(!s.useCustomWindowChrome);
     }
-    if (!s.rememberWindowSize && targetMode == AppWindowMode.full) {
-      return;
-    }
     if (targetMode == AppWindowMode.compact) {
+      final width = s.rememberWindowSize
+          ? s.savedCompactWidth
+          : AppSettings.defaults.savedCompactWidth;
+      final height = s.rememberWindowSize
+          ? s.savedCompactHeight
+          : AppSettings.defaults.savedCompactHeight;
       await _windowAdapter.setSize(
-        width: s.savedCompactWidth,
-        height: s.savedCompactHeight,
+        width: width,
+        height: height,
         minWidth: 520,
         minHeight: 195,
       );
     } else {
+      final width = s.rememberWindowSize
+          ? s.savedFullWidth
+          : AppSettings.defaults.savedFullWidth;
+      final height = s.rememberWindowSize
+          ? s.savedFullHeight
+          : AppSettings.defaults.savedFullHeight;
       await _windowAdapter.setSize(
-        width: s.savedFullWidth,
-        height: s.savedFullHeight,
+        width: width,
+        height: height,
         minWidth: 640,
         minHeight: 520,
       );
     }
   }
 
+  Future<void> _captureWindowSizeIfRemembered() async {
+    final current = _settingsController.value;
+    if (!current.rememberWindowSize || _showPreferences) return;
+    final size = await _windowAdapter.getSize();
+    if (size == null || !mounted) return;
+    final latest = _settingsController.value;
+    if (_mode == AppWindowMode.full) {
+      await _settingsController.update(
+        latest.copyWith(
+          savedFullWidth: size.width,
+          savedFullHeight: size.height,
+        ),
+      );
+    } else {
+      await _settingsController.update(
+        latest.copyWith(
+          savedCompactWidth: size.width,
+          savedCompactHeight: size.height,
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleCloseWindow() async {
+    await _captureWindowSizeIfRemembered();
+    await _windowAdapter.close();
+  }
+
   Future<void> _switchMode(AppWindowMode nextMode) async {
     if (_mode == nextMode && !_showPreferences) return;
 
-    final current = _settingsController.value;
-    if (current.rememberWindowSize && !_showPreferences) {
-      final size = await _windowAdapter.getSize();
-      if (size != null && mounted) {
-        if (_mode == AppWindowMode.full) {
-          unawaited(
-            _settingsController.update(
-              current.copyWith(
-                savedFullWidth: size.width,
-                savedFullHeight: size.height,
-              ),
-            ),
-          );
-        } else {
-          unawaited(
-            _settingsController.update(
-              current.copyWith(
-                savedCompactWidth: size.width,
-                savedCompactHeight: size.height,
-              ),
-            ),
-          );
-        }
-      }
-    }
+    await _captureWindowSizeIfRemembered();
 
     if (!mounted) return;
     setState(() {
@@ -271,6 +293,7 @@ class _PulseXAppState extends State<PulseXApp> with WidgetsBindingObserver {
           activeHome = PreferencesScreen(
             settingsController: _settingsController,
             snapshot: _coordinator.snapshot.value,
+            snapshotListenable: _coordinator.snapshot,
             capabilities: _capabilities,
             autostartAdapter: _autostartAdapter,
             showWindowButtons: showCustomButtons,
@@ -279,7 +302,7 @@ class _PulseXAppState extends State<PulseXApp> with WidgetsBindingObserver {
             onRefresh: () => _coordinator.refreshAll(),
             onMinimize: _windowAdapter.minimize,
             onToggleMaximize: _handleToggleMaximize,
-            onCloseWindow: _windowAdapter.close,
+            onCloseWindow: _handleCloseWindow,
             onStartDragMove: showCustomButtons
                 ? _windowAdapter.startDragMove
                 : null,
@@ -297,7 +320,7 @@ class _PulseXAppState extends State<PulseXApp> with WidgetsBindingObserver {
             onOpenPreferences: _openPreferences,
             onMinimize: _windowAdapter.minimize,
             onToggleMaximize: _handleToggleMaximize,
-            onClose: _windowAdapter.close,
+            onClose: _handleCloseWindow,
             onStartDragMove: showCustomButtons
                 ? _windowAdapter.startDragMove
                 : null,
@@ -328,7 +351,7 @@ class _PulseXAppState extends State<PulseXApp> with WidgetsBindingObserver {
             ),
             onMinimize: _windowAdapter.minimize,
             onToggleMaximize: _handleToggleMaximize,
-            onClose: _windowAdapter.close,
+            onClose: _handleCloseWindow,
             onStartDragMove: showCustomButtons
                 ? _windowAdapter.startDragMove
                 : null,

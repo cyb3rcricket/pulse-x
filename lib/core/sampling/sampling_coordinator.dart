@@ -66,6 +66,8 @@ class SamplingCoordinator {
   Duration hardwareInterval;
   Duration storageInterval;
   Duration serviceInterval;
+  Duration _historyWindow = const Duration(seconds: 60);
+  static const int _maxHistoryMemoryCap = 300;
   final BoundedHistory<Measurement<double>> _cpuHistory;
   final BoundedHistory<Measurement<double>> _memoryHistory;
   final BoundedHistory<Measurement<double>> _gpuHistory;
@@ -102,6 +104,23 @@ class SamplingCoordinator {
   bool _ollamaInFlight = false;
   bool _hermesInFlight = false;
   bool _tailscaleInFlight = false;
+
+  Duration? _cpuInFlightSince;
+  Duration? _memoryInFlightSince;
+  Duration? _gpuInFlightSince;
+  Duration? _networkInFlightSince;
+  Duration? _diskIoInFlightSince;
+  Duration? _systemInfoInFlightSince;
+  Duration? _storageInFlightSince;
+  Duration? _ollamaInFlightSince;
+  Duration? _hermesInFlightSince;
+  Duration? _tailscaleInFlightSince;
+
+  int _ollamaGeneration = 0;
+  int _hermesGeneration = 0;
+  int _tailscaleGeneration = 0;
+  int _gpuGeneration = 0;
+  int _networkGeneration = 0;
 
   // Pending staged updates coalesced into a single ValueNotifier publication
   // per microtask turn so fast collectors are never blocked by slow siblings
@@ -199,6 +218,7 @@ class SamplingCoordinator {
 
   void _resetDeltaBaselines() {
     _providers.cpu.resetBaseline();
+    _providers.memory.resetBaseline();
     _providers.network.resetBaseline();
     _providers.diskIo.resetBaseline();
     _lastWallTime = _clock.now();
@@ -222,9 +242,23 @@ class SamplingCoordinator {
 
     if (wallDelta.isNegative || drift >= _suspendDriftThreshold) {
       _providers.cpu.resetBaseline();
+      _providers.memory.resetBaseline();
       _providers.network.resetBaseline();
       _providers.diskIo.resetBaseline();
     }
+  }
+
+  Duration _staleThresholdFor(Duration interval) {
+    final scaled = interval * 3;
+    return scaled < const Duration(seconds: 3)
+        ? const Duration(seconds: 3)
+        : scaled;
+  }
+
+  bool _isInFlightPastThreshold(Duration? startedMono, Duration interval) {
+    if (startedMono == null) return false;
+    return (_clock.monotonicElapsed() - startedMono) >=
+        _staleThresholdFor(interval);
   }
 
   /// Stops timers without disposing the coordinator.
@@ -232,6 +266,25 @@ class SamplingCoordinator {
     _running = false;
     _pausedForMinimized = false;
     _cancelTimers();
+  }
+
+  void _addHistorySample(
+    BoundedHistory<Measurement<double>> history,
+    Measurement<double> sample,
+  ) {
+    history.add(sample);
+    final cutoff = sample.observedAt.subtract(_historyWindow);
+    history.trimLeadingWhile((m) => m.observedAt.isBefore(cutoff));
+  }
+
+  void _trimAllHistories(DateTime now) {
+    final cutoff = now.subtract(_historyWindow);
+    bool expired(Measurement<double> m) => m.observedAt.isBefore(cutoff);
+    _cpuHistory.trimLeadingWhile(expired);
+    _memoryHistory.trimLeadingWhile(expired);
+    _gpuHistory.trimLeadingWhile(expired);
+    _networkRxHistory.trimLeadingWhile(expired);
+    _networkTxHistory.trimLeadingWhile(expired);
   }
 
   /// Applies live [AppSettings] without discarding retained history or
@@ -255,12 +308,13 @@ class SamplingCoordinator {
     storageInterval = nextStorage;
     serviceInterval = nextService;
 
-    final maxSamples = settings.historySampleCount;
-    _cpuHistory.setMaxSamples(maxSamples);
-    _memoryHistory.setMaxSamples(maxSamples);
-    _gpuHistory.setMaxSamples(maxSamples);
-    _networkRxHistory.setMaxSamples(maxSamples);
-    _networkTxHistory.setMaxSamples(maxSamples);
+    _historyWindow = Duration(seconds: settings.historyDurationSec);
+    _cpuHistory.setMaxSamples(_maxHistoryMemoryCap);
+    _memoryHistory.setMaxSamples(_maxHistoryMemoryCap);
+    _gpuHistory.setMaxSamples(_maxHistoryMemoryCap);
+    _networkRxHistory.setMaxSamples(_maxHistoryMemoryCap);
+    _networkTxHistory.setMaxSamples(_maxHistoryMemoryCap);
+    _trimAllHistories(_clock.now());
 
     _providers.cpu.setSensorRefreshInterval(
       Duration(seconds: settings.tempIntervalSec),
@@ -274,6 +328,9 @@ class SamplingCoordinator {
 
     if (settings.preferredGpuId != _appliedGpuId) {
       _appliedGpuId = settings.preferredGpuId;
+      _gpuGeneration++;
+      _pendingGpu = null;
+      _pendingGpuHistory = false;
       _providers.gpu.selectDevice(_appliedGpuId);
       _gpuHistory.clear();
       if (_running && !_pausedForMinimized) unawaited(sampleHardwareNow());
@@ -281,12 +338,18 @@ class SamplingCoordinator {
 
     if (settings.preferredNetworkInterface != _appliedNetworkInterface) {
       _appliedNetworkInterface = settings.preferredNetworkInterface;
+      _networkGeneration++;
+      _pendingNetwork = null;
+      _pendingNetworkHistory = false;
       _providers.network.selectInterface(_appliedNetworkInterface);
       _networkRxHistory.clear();
       _networkTxHistory.clear();
       if (_running && !_pausedForMinimized) unawaited(sampleCoreNow());
     }
 
+    final ollamaChanged = _enableOllama != settings.enableOllama;
+    final hermesChanged = _enableHermes != settings.enableHermes;
+    final tailscaleChanged = _enableTailscale != settings.enableTailscale;
     final ollamaReEnabled = !_enableOllama && settings.enableOllama;
     final hermesReEnabled = !_enableHermes && settings.enableHermes;
     final tailscaleReEnabled = !_enableTailscale && settings.enableTailscale;
@@ -296,6 +359,18 @@ class SamplingCoordinator {
     _enableOllama = settings.enableOllama;
     _enableHermes = settings.enableHermes;
     _enableTailscale = settings.enableTailscale;
+    if (ollamaChanged) {
+      _ollamaGeneration++;
+      _pendingOllama = null;
+    }
+    if (hermesChanged) {
+      _hermesGeneration++;
+      _pendingHermes = null;
+    }
+    if (tailscaleChanged) {
+      _tailscaleGeneration++;
+      _pendingTailscale = null;
+    }
     final anyServiceEnabledNow =
         _enableOllama || _enableHermes || _enableTailscale;
 
@@ -364,6 +439,9 @@ class SamplingCoordinator {
   void selectGpu(String? deviceId) {
     if (_disposed) return;
     _appliedGpuId = deviceId;
+    _gpuGeneration++;
+    _pendingGpu = null;
+    _pendingGpuHistory = false;
     _providers.gpu.selectDevice(deviceId);
     _gpuHistory.clear();
     unawaited(sampleHardwareNow());
@@ -373,6 +451,9 @@ class SamplingCoordinator {
   void selectNetworkInterface(String? interfaceName) {
     if (_disposed) return;
     _appliedNetworkInterface = interfaceName;
+    _networkGeneration++;
+    _pendingNetwork = null;
+    _pendingNetworkHistory = false;
     _providers.network.selectInterface(interfaceName);
     _networkRxHistory.clear();
     _networkTxHistory.clear();
@@ -387,18 +468,26 @@ class SamplingCoordinator {
   }
 
   /// Triggers an immediate refresh of all metric families and resets service
-  /// backoff so manual refresh always queries services promptly.
-  Future<void> refreshAll() async {
+  /// backoff so manual refresh always queries services promptly. Bounded so a
+  /// single hung collector cannot wedge manual refresh indefinitely.
+  Future<void> refreshAll({
+    Duration maxWait = const Duration(seconds: 5),
+  }) async {
     if (_disposed) return;
     _ollamaBackoff.reset();
     _hermesBackoff.reset();
     _tailscaleBackoff.reset();
-    await Future.wait<void>(<Future<void>>[
-      sampleCoreNow(),
-      sampleHardwareNow(),
-      sampleStorageNow(),
-      if (_services != null) sampleServicesNow(force: true),
-    ]);
+    try {
+      await Future.wait<void>(<Future<void>>[
+        sampleCoreNow(),
+        sampleHardwareNow(),
+        sampleStorageNow(),
+        if (_services != null) sampleServicesNow(force: true),
+      ]).timeout(maxWait);
+    } on TimeoutException {
+      // One or more collectors remain in flight; staleness aging will surface
+      // them without spawning overlapping polls.
+    }
   }
 
   /// Samples 1s core metrics (CPU, memory/swap, network, system info)
@@ -439,8 +528,22 @@ class SamplingCoordinator {
 
   /// Samples 10s storage capacity mounts.
   Future<void> sampleStorageNow() async {
-    if (_disposed || _storageInFlight) return;
+    if (_disposed) return;
+    if (_storageInFlight) {
+      if (_isInFlightPastThreshold(_storageInFlightSince, storageInterval) &&
+          snapshot.value.storage.status == MetricStatus.valid) {
+        _stage(
+          storage: snapshot.value.storage.markStale(
+            at: _clock.now(),
+            diagnostic: 'Storage collector delayed; showing last known values',
+          ),
+        );
+        _flushPending();
+      }
+      return;
+    }
     _storageInFlight = true;
+    _storageInFlightSince = _clock.monotonicElapsed();
     try {
       final sample = await _providers.storage.sample();
       if (_disposed) return;
@@ -456,32 +559,50 @@ class SamplingCoordinator {
           observedAt: now,
           status: MetricStatus.error,
           includeEfiPartitions: _providers.storage.includeEfiPartitions,
-          diagnostic: 'Storage collector failed: $error',
+          diagnostic: 'Storage collector failed',
         ),
       );
       _flushPending();
     } finally {
       _storageInFlight = false;
+      _storageInFlightSince = null;
     }
   }
 
   Future<void> _pollOllama({required bool force}) async {
     final services = _services;
-    if (_disposed || services == null || !_enableOllama || _ollamaInFlight) {
+    if (_disposed || services == null || !_enableOllama) {
+      return;
+    }
+    if (_ollamaInFlight) {
+      if (_isInFlightPastThreshold(_ollamaInFlightSince, serviceInterval) &&
+          !snapshot.value.neural.ollama.isStale) {
+        _stage(
+          ollama: snapshot.value.neural.ollama.markStale(
+            at: _clock.now(),
+            diagnostic: 'Ollama status poll delayed',
+          ),
+        );
+      }
       return;
     }
     if (!force && !_ollamaBackoff.shouldRunTick()) return;
 
+    final gen = _ollamaGeneration;
     _ollamaInFlight = true;
+    _ollamaInFlightSince = _clock.monotonicElapsed();
     try {
-      final sample = await services.ollama.sample();
-      if (_disposed) return;
+      final sample = await services.ollama.sample(
+        isCancelled: () =>
+            _disposed || !_enableOllama || gen != _ollamaGeneration,
+      );
+      if (_disposed || !_enableOllama || gen != _ollamaGeneration) return;
       _ollamaBackoff.recordOutcome(
         isHealthy: sample.state == ServiceState.running,
       );
       _stage(ollama: sample);
     } catch (_) {
-      if (_disposed) return;
+      if (_disposed || !_enableOllama || gen != _ollamaGeneration) return;
       _ollamaBackoff.recordOutcome(isHealthy: false);
       _stage(
         ollama: OllamaStatusSample(
@@ -495,20 +616,38 @@ class SamplingCoordinator {
       );
     } finally {
       _ollamaInFlight = false;
+      _ollamaInFlightSince = null;
     }
   }
 
   Future<void> _pollHermes({required bool force}) async {
     final services = _services;
-    if (_disposed || services == null || !_enableHermes || _hermesInFlight) {
+    if (_disposed || services == null || !_enableHermes) {
+      return;
+    }
+    if (_hermesInFlight) {
+      if (_isInFlightPastThreshold(_hermesInFlightSince, serviceInterval) &&
+          !snapshot.value.neural.hermes.isStale) {
+        _stage(
+          hermes: snapshot.value.neural.hermes.markStale(
+            at: _clock.now(),
+            diagnostic: 'Hermes status poll delayed',
+          ),
+        );
+      }
       return;
     }
     if (!force && !_hermesBackoff.shouldRunTick()) return;
 
+    final gen = _hermesGeneration;
     _hermesInFlight = true;
+    _hermesInFlightSince = _clock.monotonicElapsed();
     try {
-      final sample = await services.hermes.sample();
-      if (_disposed) return;
+      final sample = await services.hermes.sample(
+        isCancelled: () =>
+            _disposed || !_enableHermes || gen != _hermesGeneration,
+      );
+      if (_disposed || !_enableHermes || gen != _hermesGeneration) return;
       _hermesBackoff.recordOutcome(
         isHealthy:
             sample.state == ServiceState.running ||
@@ -516,7 +655,7 @@ class SamplingCoordinator {
       );
       _stage(hermes: sample);
     } catch (_) {
-      if (_disposed) return;
+      if (_disposed || !_enableHermes || gen != _hermesGeneration) return;
       _hermesBackoff.recordOutcome(isHealthy: false);
       _stage(
         hermes: HermesStatusSample(
@@ -528,23 +667,38 @@ class SamplingCoordinator {
       );
     } finally {
       _hermesInFlight = false;
+      _hermesInFlightSince = null;
     }
   }
 
   Future<void> _pollTailscale({required bool force}) async {
     final services = _services;
-    if (_disposed ||
-        services == null ||
-        !_enableTailscale ||
-        _tailscaleInFlight) {
+    if (_disposed || services == null || !_enableTailscale) {
+      return;
+    }
+    if (_tailscaleInFlight) {
+      if (_isInFlightPastThreshold(_tailscaleInFlightSince, serviceInterval) &&
+          !snapshot.value.neural.tailscale.isStale) {
+        _stage(
+          tailscale: snapshot.value.neural.tailscale.markStale(
+            at: _clock.now(),
+            diagnostic: 'Tailscale status poll delayed',
+          ),
+        );
+      }
       return;
     }
     if (!force && !_tailscaleBackoff.shouldRunTick()) return;
 
+    final gen = _tailscaleGeneration;
     _tailscaleInFlight = true;
+    _tailscaleInFlightSince = _clock.monotonicElapsed();
     try {
-      final sample = await services.tailscale.sample();
-      if (_disposed) return;
+      final sample = await services.tailscale.sample(
+        isCancelled: () =>
+            _disposed || !_enableTailscale || gen != _tailscaleGeneration,
+      );
+      if (_disposed || !_enableTailscale || gen != _tailscaleGeneration) return;
       _tailscaleBackoff.recordOutcome(
         isHealthy:
             sample.state == ServiceState.connected ||
@@ -552,29 +706,43 @@ class SamplingCoordinator {
       );
       _stage(tailscale: sample);
     } catch (_) {
-      if (_disposed) return;
+      if (_disposed || !_enableTailscale || gen != _tailscaleGeneration) return;
       _tailscaleBackoff.recordOutcome(isHealthy: false);
       _stage(
         tailscale: TailscaleStatusSample(
           state: ServiceState.error,
           daemonAvailable: false,
-          source: 'tailscale status --json',
+          source: 'tailscale status --json --peers=false',
           observedAt: _clock.now(),
           diagnostic: 'Tailscale adapter error',
         ),
       );
     } finally {
       _tailscaleInFlight = false;
+      _tailscaleInFlightSince = null;
     }
   }
 
   Future<void> _pollCpu() async {
-    if (_disposed || _cpuInFlight) return;
+    if (_disposed) return;
+    if (_cpuInFlight) {
+      if (_isInFlightPastThreshold(_cpuInFlightSince, coreInterval) &&
+          snapshot.value.cpu.utilization.status == MetricStatus.valid) {
+        _stage(
+          cpu: snapshot.value.cpu.markStale(
+            at: _clock.now(),
+            diagnostic: 'CPU collector delayed; showing last known values',
+          ),
+        );
+      }
+      return;
+    }
     _cpuInFlight = true;
+    _cpuInFlightSince = _clock.monotonicElapsed();
     try {
       final sample = await _providers.cpu.sample();
       if (_disposed) return;
-      _cpuHistory.add(sample.utilization);
+      _addHistorySample(_cpuHistory, sample.utilization);
       _stage(cpu: sample, cpuHistoryUpdated: true);
     } catch (error) {
       if (_disposed) return;
@@ -584,7 +752,7 @@ class SamplingCoordinator {
         observedAt: _clock.now(),
         diagnostic: 'CPU collector failed: $error',
       );
-      _cpuHistory.add(errMeasurement);
+      _addHistorySample(_cpuHistory, errMeasurement);
       _stage(
         cpu: CpuSample(
           utilization: errMeasurement,
@@ -596,16 +764,30 @@ class SamplingCoordinator {
       );
     } finally {
       _cpuInFlight = false;
+      _cpuInFlightSince = null;
     }
   }
 
   Future<void> _pollMemory() async {
-    if (_disposed || _memoryInFlight) return;
+    if (_disposed) return;
+    if (_memoryInFlight) {
+      if (_isInFlightPastThreshold(_memoryInFlightSince, coreInterval) &&
+          snapshot.value.memory.status == MetricStatus.valid) {
+        _stage(
+          memory: snapshot.value.memory.markStale(
+            at: _clock.now(),
+            diagnostic: 'Memory collector delayed; showing last known values',
+          ),
+        );
+      }
+      return;
+    }
     _memoryInFlight = true;
+    _memoryInFlightSince = _clock.monotonicElapsed();
     try {
       final sample = await _providers.memory.sample();
       if (_disposed) return;
-      _memoryHistory.add(sample.usedPercent);
+      _addHistorySample(_memoryHistory, sample.usedPercent);
       _stage(memory: sample, memoryHistoryUpdated: true);
     } catch (error) {
       if (_disposed) return;
@@ -616,7 +798,7 @@ class SamplingCoordinator {
         observedAt: now,
         diagnostic: 'Memory collector failed: $error',
       );
-      _memoryHistory.add(errPercent);
+      _addHistorySample(_memoryHistory, errPercent);
       _stage(
         memory: MemorySample(
           totalBytes: null,
@@ -635,17 +817,33 @@ class SamplingCoordinator {
       );
     } finally {
       _memoryInFlight = false;
+      _memoryInFlightSince = null;
     }
   }
 
   Future<void> _pollGpu() async {
-    if (_disposed || _gpuInFlight) return;
+    if (_disposed) return;
+    if (_gpuInFlight) {
+      if (_isInFlightPastThreshold(_gpuInFlightSince, hardwareInterval) &&
+          snapshot.value.gpu.status == MetricStatus.valid) {
+        _stage(
+          gpu: snapshot.value.gpu.markStale(
+            at: _clock.now(),
+            diagnostic: 'GPU collector delayed; showing last known values',
+          ),
+        );
+      }
+      return;
+    }
+    final gen = _gpuGeneration;
     _gpuInFlight = true;
+    _gpuInFlightSince = _clock.monotonicElapsed();
     try {
       final sample = await _providers.gpu.sample();
-      if (_disposed) return;
+      if (_disposed || gen != _gpuGeneration) return;
       final selected = sample.selectedDevice;
-      _gpuHistory.add(
+      _addHistorySample(
+        _gpuHistory,
         selected?.utilization ??
             Measurement<double>.unavailable(
               unit: '%',
@@ -655,7 +853,7 @@ class SamplingCoordinator {
       );
       _stage(gpu: sample, gpuHistoryUpdated: true);
     } catch (error) {
-      if (_disposed) return;
+      if (_disposed || gen != _gpuGeneration) return;
       final now = _clock.now();
       final err = Measurement<double>.error(
         unit: '%',
@@ -663,7 +861,7 @@ class SamplingCoordinator {
         observedAt: now,
         diagnostic: 'GPU collector failed: $error',
       );
-      _gpuHistory.add(err);
+      _addHistorySample(_gpuHistory, err);
       _stage(
         gpu: GpuSample(
           devices: const <GpuDeviceSample>[],
@@ -677,20 +875,35 @@ class SamplingCoordinator {
       );
     } finally {
       _gpuInFlight = false;
+      _gpuInFlightSince = null;
     }
   }
 
   Future<void> _pollNetwork() async {
-    if (_disposed || _networkInFlight) return;
+    if (_disposed) return;
+    if (_networkInFlight) {
+      if (_isInFlightPastThreshold(_networkInFlightSince, coreInterval) &&
+          snapshot.value.network.status == MetricStatus.valid) {
+        _stage(
+          network: snapshot.value.network.markStale(
+            at: _clock.now(),
+            diagnostic: 'Network collector delayed; showing last known values',
+          ),
+        );
+      }
+      return;
+    }
+    final gen = _networkGeneration;
     _networkInFlight = true;
+    _networkInFlightSince = _clock.monotonicElapsed();
     try {
       final sample = await _providers.network.sample();
-      if (_disposed) return;
-      _networkRxHistory.add(sample.rxBytesPerSec);
-      _networkTxHistory.add(sample.txBytesPerSec);
+      if (_disposed || gen != _networkGeneration) return;
+      _addHistorySample(_networkRxHistory, sample.rxBytesPerSec);
+      _addHistorySample(_networkTxHistory, sample.txBytesPerSec);
       _stage(network: sample, networkHistoryUpdated: true);
     } catch (error) {
-      if (_disposed) return;
+      if (_disposed || gen != _networkGeneration) return;
       final now = _clock.now();
       final err = Measurement<double>.error(
         unit: 'B/s',
@@ -698,8 +911,8 @@ class SamplingCoordinator {
         observedAt: now,
         diagnostic: 'Network collector failed: $error',
       );
-      _networkRxHistory.add(err);
-      _networkTxHistory.add(err);
+      _addHistorySample(_networkRxHistory, err);
+      _addHistorySample(_networkTxHistory, err);
       _stage(
         network: NetworkSample(
           interfaceName: snapshot.value.network.interfaceName,
@@ -715,12 +928,26 @@ class SamplingCoordinator {
       );
     } finally {
       _networkInFlight = false;
+      _networkInFlightSince = null;
     }
   }
 
   Future<void> _pollDiskIo() async {
-    if (_disposed || _diskIoInFlight) return;
+    if (_disposed) return;
+    if (_diskIoInFlight) {
+      if (_isInFlightPastThreshold(_diskIoInFlightSince, hardwareInterval) &&
+          snapshot.value.diskIo.status == MetricStatus.valid) {
+        _stage(
+          diskIo: snapshot.value.diskIo.markStale(
+            at: _clock.now(),
+            diagnostic: 'Disk I/O collector delayed; showing last known values',
+          ),
+        );
+      }
+      return;
+    }
     _diskIoInFlight = true;
+    _diskIoInFlightSince = _clock.monotonicElapsed();
     try {
       final sample = await _providers.diskIo.sample();
       if (_disposed) return;
@@ -748,12 +975,27 @@ class SamplingCoordinator {
       );
     } finally {
       _diskIoInFlight = false;
+      _diskIoInFlightSince = null;
     }
   }
 
   Future<void> _pollSystemInfo() async {
-    if (_disposed || _systemInfoInFlight) return;
+    if (_disposed) return;
+    if (_systemInfoInFlight) {
+      if (_isInFlightPastThreshold(_systemInfoInFlightSince, coreInterval) &&
+          snapshot.value.systemInfo.status == MetricStatus.valid) {
+        _stage(
+          systemInfo: snapshot.value.systemInfo.markStale(
+            at: _clock.now(),
+            diagnostic:
+                'System info collector delayed; showing last known values',
+          ),
+        );
+      }
+      return;
+    }
     _systemInfoInFlight = true;
+    _systemInfoInFlightSince = _clock.monotonicElapsed();
     try {
       final sample = await _providers.systemInfo.sample();
       if (_disposed) return;
@@ -780,6 +1022,7 @@ class SamplingCoordinator {
       );
     } finally {
       _systemInfoInFlight = false;
+      _systemInfoInFlightSince = null;
     }
   }
 

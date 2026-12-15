@@ -33,6 +33,14 @@ class BoundedHistory<T> {
     _items.addLast(item);
   }
 
+  /// Drops leading entries matching [shouldRemove] (used for time-window
+  /// trimming while keeping [_maxSamples] as an independent memory bound).
+  void trimLeadingWhile(bool Function(T item) shouldRemove) {
+    while (_items.isNotEmpty && shouldRemove(_items.first)) {
+      _items.removeFirst();
+    }
+  }
+
   void clear() => _items.clear();
 
   List<T> toUnmodifiableList() => List<T>.unmodifiable(_items);
