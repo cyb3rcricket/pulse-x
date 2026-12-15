@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Pulse X
+GenericName=System Monitor
+Comment=System Control Module
+Exec=/usr/bin/pulse-x
+Icon=pulse-x
+Terminal=false
+Categories=System;Monitor;
+Keywords=monitor;cpu;memory;gpu;telemetry;hardware;ollama;system;
+StartupNotify=true
+StartupWMClass=io.pulsex.PulseX

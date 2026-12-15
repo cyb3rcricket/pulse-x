@@ -1,0 +1,74 @@
+name: Linux CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-build-and-test:
+    name: Linux x86-64 Format, Analyze, Test & Package
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GTK3 desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            desktop-file-utils dpkg
+
+      - name: Set up Flutter stable SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Verify toolchain
+        run: |
+          flutter --version
+          dart --version
+
+      - name: Fetch Dart dependencies
+        run: flutter pub get
+
+      - name: Check formatting
+        run: dart format --output=none --set-exit-if-changed lib test
+
+      - name: Run static analysis
+        run: flutter analyze
+
+      - name: Run automated test suite
+        run: flutter test
+
+      - name: Validate Freedesktop desktop launcher
+        run: desktop-file-validate packaging/linux/io.pulsex.PulseX.desktop
+
+      - name: Build Linux release bundle & packages
+        run: |
+          chmod +x packaging/linux/build_release.sh packaging/linux/build_appimage.sh
+          ./packaging/linux/build_release.sh
+
+      - name: Verify package integrity and checksums
+        run: |
+          dpkg-deb --info dist/pulse-x_*_amd64.deb
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Upload Linux beta artifacts (CI preview only; does not publish a release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-x-linux-x86_64
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/*.AppImage
+            dist/SHA256SUMS.txt
+          if-no-files-found: warn

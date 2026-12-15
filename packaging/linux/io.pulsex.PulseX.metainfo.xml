@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.pulsex.PulseX</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Pulse X</name>
+  <summary>System Control Module — local hardware and AI resource monitor</summary>
+  <description>
+    <p>
+      Pulse X is a standalone, read-only Linux desktop resource monitor featuring
+      an original early-2000s techno-industrial visual identity (Reactor Green).
+    </p>
+    <p>
+      Monitor real local CPU, memory, swap, multi-GPU, storage, disk I/O, and
+      network telemetry alongside optional local Ollama, Hermes Agent, and
+      privacy-safe Tailscale status in either Full dashboard or Compact
+      windowshade mode.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.pulsex.PulseX.desktop</launchable>
+  <provides>
+    <binary>pulse-x</binary>
+  </provides>
+  <releases>
+    <release version="1.0.0-beta.1" date="2026-12-12">
+      <description>
+        <p>Initial public Linux x86-64 beta release.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>
